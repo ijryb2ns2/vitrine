@@ -1316,7 +1316,7 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
         if (fabs(targetTime - self.lastSyncSeekTarget) > 0.25) {
             self.lastSyncSeekTarget = targetTime;
             CMTime seekCM = CMTimeMakeWithSeconds(targetTime, 600);
-            [self.player seekToTime:seekCM toleranceBefore:kCMTimeMake(100, 600) toleranceAfter:kCMTimeMake(100, 600)];
+            [self.player seekToTime:seekCM toleranceBefore:CMTimeMake(100, 600) toleranceAfter:CMTimeMake(100, 600)];
         }
     }
 }

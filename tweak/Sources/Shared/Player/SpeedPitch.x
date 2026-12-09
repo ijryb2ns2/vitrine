@@ -133,7 +133,7 @@ static _Atomic(SGPlayerSourceSelector) sg_sourceSelector;
 static _Atomic(SGPlayerMixProcessor) sg_mixProcessor;
 static atomic_uint_fast64_t sg_sourceEpoch = 1;
 
-void SGPlayerSetMixProcessor(SGPlayerMixProcessor _Nullable processor) {
+void SGPlayerSetMixProcessor(SGPlayerMixProcessor processor) {
     atomic_store_explicit(&sg_mixProcessor, processor, memory_order_release);
 }
 

@@ -90,8 +90,8 @@ void SGPlayerInvalidateSource(void);
 
 // Post-render AutoMix DSP callback (runs on the music's render thread with Float32 planar lanes).
 // No allocation, file I/O, Objective-C or waits here. NULL disables AutoMix DSP processing.
-typedef void (*SGPlayerMixProcessor)(double sampleRate, UInt32 channels, UInt32 frames, float * _Nonnull const * _Nonnull lanes);
-void SGPlayerSetMixProcessor(SGPlayerMixProcessor _Nullable processor);
+typedef void (*SGPlayerMixProcessor)(double sampleRate, UInt32 channels, UInt32 frames, float * const *lanes);
+void SGPlayerSetMixProcessor(SGPlayerMixProcessor processor);
 
 // The music's output: of the RemoteIO units Spotify runs at once (a chain per sample rate, and voice search's),
 // the one that carries every processor of its sound (speed and pitch, Sing's stage, the audio effects, Music
