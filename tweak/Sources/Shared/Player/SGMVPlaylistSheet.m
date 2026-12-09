@@ -413,7 +413,7 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self loadTrackAtIndex:indexPath.row];
 }
 

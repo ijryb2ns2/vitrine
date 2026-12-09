@@ -108,12 +108,12 @@ static NSString *nativePlaylistTitleOf(UIViewController *headerVC) {
 }
 
 - (void)didTapVideo {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [SGMVPlaylistSheet presentFromPageView:self.page playlistTitle:self.title];
 }
 
 - (void)didTapEdit {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [SGAutoMixPlaylistSheet presentFromPageView:self.page playlistTitle:self.title];
 }
 

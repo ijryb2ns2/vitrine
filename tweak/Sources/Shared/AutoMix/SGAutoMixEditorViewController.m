@@ -694,14 +694,14 @@ static NSString *SGFormatTimeMMSS(NSTimeInterval seconds) {
 - (void)didTapSave {
     [[SGAutoMixDSP sharedDSP] stopPreview];
     [[SGMixStore sharedStore] saveRecipe:self.recipe];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onSave) self.onSave(self.recipe);
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)didTapPreset:(UIButton *)sender {
     [self.recipe applyPreset:(SGMixPreset)sender.tag outTrack:self.outTrack inTrack:self.inTrack];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshAllControls];
 }
 
@@ -713,19 +713,19 @@ static NSString *SGFormatTimeMMSS(NSTimeInterval seconds) {
         self.dualWave.selectedParam = kind;
         self.dualWave.showNodesForSelectedParam = YES;
     }
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshAllControls];
 }
 
 - (void)didTapNudgeLeft {
     self.recipe.beatOffsetSeconds = MAX(-8.0, self.recipe.beatOffsetSeconds - 0.10);
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshAllControls];
 }
 
 - (void)didTapNudgeRight {
     self.recipe.beatOffsetSeconds = MIN(8.0, self.recipe.beatOffsetSeconds + 0.10);
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshAllControls];
 }
 

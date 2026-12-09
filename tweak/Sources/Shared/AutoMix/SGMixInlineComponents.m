@@ -324,7 +324,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)didTapAdd {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onTapAdd) {
         self.onTapAdd();
     } else {
@@ -360,7 +360,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)didTapVideo {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onTapVideo) {
         self.onTapVideo();
     } else {
@@ -370,7 +370,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)didTapEdit {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onTapEdit) {
         self.onTapEdit();
     } else {
@@ -380,7 +380,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)didTapSort {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onTapSort) {
         self.onTapSort();
     } else {
@@ -491,7 +491,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)didTapTransPill {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onTapTransition) self.onTapTransition();
 }
 

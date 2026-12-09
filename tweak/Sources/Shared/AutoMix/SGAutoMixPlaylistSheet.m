@@ -723,7 +723,7 @@
     SGMixStore *store = [SGMixStore sharedStore];
     [store setPlaylistMixEnabled:self.mixActive forPlaylist:self.snapshot.playlistKey];
     [store setOrderedTrackIDs:ids forPlaylist:self.snapshot.playlistKey];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     if (self.onSaveChanges) self.onSaveChanges([self.tracks copy]);
     [self dismissViewControllerAnimated:YES completion:nil];
 }
@@ -733,7 +733,7 @@
     [self.redoStack addObject:[self.tracks copy]];
     self.tracks = [self.undoStack.lastObject mutableCopy];
     [self.undoStack removeLastObject];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshToolbarState];
     [self.tableView reloadData];
 }
@@ -743,7 +743,7 @@
     [self.undoStack addObject:[self.tracks copy]];
     self.tracks = [self.redoStack.lastObject mutableCopy];
     [self.redoStack removeLastObject];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshToolbarState];
     [self.tableView reloadData];
 }
@@ -751,14 +751,14 @@
 - (void)didTapSelectToggle {
     self.multiSelectMode = !self.multiSelectMode;
     if (!self.multiSelectMode) [self.selectedIDs removeAllObjects];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshToolbarState];
     [self.tableView reloadData];
 }
 
 - (void)didTapMixToggle {
     self.mixActive = !self.mixActive;
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshToolbarState];
     [self.tableView reloadData];
 }
@@ -834,7 +834,7 @@
         if (s.multiSelectMode) {
             if ([s.selectedIDs containsObject:target.trackID]) [s.selectedIDs removeObject:target.trackID];
             else [s.selectedIDs addObject:target.trackID];
-            SGPlayFeedback(SGFeedbackTap);
+            SGPlayFeedback(SGFeedbackToggle);
             [s refreshToolbarState];
             [s.tableView reloadRowsAtIndexPaths:@[liveIP] withRowAnimation:UITableViewRowAnimationNone];
         } else {
@@ -870,7 +870,7 @@
     SGMixTrack *target = self.tracks[(NSUInteger)indexPath.row];
     if ([self.selectedIDs containsObject:target.trackID]) [self.selectedIDs removeObject:target.trackID];
     else [self.selectedIDs addObject:target.trackID];
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [self refreshToolbarState];
     [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
 }

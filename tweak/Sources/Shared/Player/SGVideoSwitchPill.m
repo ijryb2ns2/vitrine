@@ -306,7 +306,7 @@ static char kExpandGlassKey;
 }
 
 - (void)onTap {
-    SGPlayFeedback(SGFeedbackTap);
+    SGPlayFeedback(SGFeedbackToggle);
     [[SGMVManager sharedManager] presentFullscreenMVFrom:SGTopController()];
 }
 
