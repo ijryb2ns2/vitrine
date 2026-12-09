@@ -84,16 +84,16 @@ static NSString *nativePlaylistTitleOf(UIViewController *headerVC) {
                                     object:nil
                                      queue:[NSOperationQueue mainQueue]
                                 usingBlock:^(NSNotification *n) {
-            typeof(self) s = weakSelf;
+            SGNativePlaylistButtonTarget *s = weakSelf;
             if (!s || !s.mixButton) return;
             NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:s.title];
             s.mixButton.glowActive = [[SGMixStore sharedStore] isPlaylistMixEnabled:key];
         }];
-        _videoObserver = [nc addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
+        _videoObserver = [nc addObserverForName:SGMVPlaylistVideoFilterDidChangeNotification
                                          object:nil
                                           queue:[NSOperationQueue mainQueue]
                                      usingBlock:^(NSNotification *n) {
-            typeof(self) s = weakSelf;
+            SGNativePlaylistButtonTarget *s = weakSelf;
             if (!s || !s.videoButton) return;
             NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:s.title];
             s.videoButton.glowActive = [[SGMVManager sharedManager] isPlaylistVideoFilterEnabled:key];

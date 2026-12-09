@@ -274,7 +274,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
                                                                        usingBlock:^(NSNotification *n) {
             [weakSelf refreshStates];
         }];
-        _mvObserver = [[NSNotificationCenter defaultCenter] addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
+        _mvObserver = [[NSNotificationCenter defaultCenter] addObserverForName:SGMVPlaylistVideoFilterDidChangeNotification
                                                                         object:nil
                                                                          queue:[NSOperationQueue mainQueue]
                                                                     usingBlock:^(NSNotification *n) {
@@ -600,13 +600,13 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
                                    usingBlock:^(NSNotification *n) {
             [weakSelf applyRelayoutAnimated:YES];
         }];
-        _filterObserver = [nc addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
+        _filterObserver = [nc addObserverForName:SGMVPlaylistVideoFilterDidChangeNotification
                                           object:nil
                                            queue:NSOperationQueue.mainQueue
                                       usingBlock:^(NSNotification *n) {
             [weakSelf applyRelayoutAnimated:YES];
         }];
-        _availObserver = [nc addObserverForName:SGMVManagerAvailabilityDidChangeNotification
+        _availObserver = [nc addObserverForName:SGMVAvailabilityDidChangeNotification
                                          object:nil
                                           queue:NSOperationQueue.mainQueue
                                      usingBlock:^(NSNotification *n) {
