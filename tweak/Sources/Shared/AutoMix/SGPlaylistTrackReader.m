@@ -81,7 +81,7 @@ static SGMixTrack *SGTrackFromPlayerTrack(SPTPlayerTrack *pt, double durationHin
     t.trackID = SGReaderURIString(pt.URI) ?: [NSString stringWithFormat:@"%@-%@", pt.artistName.lowercaseString ?: @"", pt.trackTitle.lowercaseString ?: @""];
     t.title = pt.trackTitle ?: @"Unknown Track";
     t.artist = pt.artistName ?: @"";
-    t.artworkURL = SGPlayerArtworkURLFromMetadata(pt.metadata);
+    t.artworkURL = SGPlayerArtworkURLFromMetadata(pt.metadata).absoluteString;
     t.duration = durationHint > 5 ? durationHint : 200.0;
 
     SGMixTrack *cached = [[SGMixStore sharedStore] cachedTrackForID:t.trackID]

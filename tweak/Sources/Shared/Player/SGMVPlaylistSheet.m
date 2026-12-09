@@ -396,14 +396,16 @@
     }
     SGMixTrack *t = self.snapshot.tracks[(NSUInteger)indexPath.row];
     BOOL active = (indexPath.row == self.currentIndex);
-    cell.textLabel.text = t.title;
-    cell.textLabel.font = [UIFont systemFontOfSize:15 weight:active ? UIFontWeightBold : UIFontWeightSemibold];
-    cell.textLabel.textColor = active ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0] : UIColor.whiteColor;
-    cell.detailTextLabel.text = t.artist;
-    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.60 alpha:1.0];
-    cell.imageView.image = t.artworkImage;
-    cell.imageView.layer.cornerRadius = 6;
-    cell.imageView.clipsToBounds = YES;
+    UIListContentConfiguration *cfg = [UIListContentConfiguration subtitleCellConfiguration];
+    cfg.text = t.title;
+    cfg.textProperties.font = [UIFont systemFontOfSize:15 weight:active ? UIFontWeightBold : UIFontWeightSemibold];
+    cfg.textProperties.color = active ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0] : UIColor.whiteColor;
+    cfg.secondaryText = t.artist;
+    cfg.secondaryTextProperties.color = [UIColor colorWithWhite:0.60 alpha:1.0];
+    cfg.image = t.artworkImage;
+    cfg.imageProperties.maximumSize = CGSizeMake(42, 42);
+    cfg.imageProperties.cornerRadius = 6;
+    cell.contentConfiguration = cfg;
     cell.accessoryType = active ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryDisclosureIndicator;
     cell.tintColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0];
     return cell;

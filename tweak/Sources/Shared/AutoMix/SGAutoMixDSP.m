@@ -198,7 +198,7 @@ static atomic_bool sg_liveOutgoing = true;
 static _Atomic(uint64_t) sg_liveFramesDone = 0;
 static _Atomic(uint64_t) sg_liveTotalFrames = 1;
 
-static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 frames, float * const *lanes) {
+static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 frames, float * _Nonnull const * _Nonnull lanes) {
     if (!atomic_load_explicit(&sg_liveActive, memory_order_relaxed) || channels == 0 || frames == 0) return;
     uint64_t done = atomic_fetch_add_explicit(&sg_liveFramesDone, frames, memory_order_relaxed);
     uint64_t total = atomic_load_explicit(&sg_liveTotalFrames, memory_order_relaxed);

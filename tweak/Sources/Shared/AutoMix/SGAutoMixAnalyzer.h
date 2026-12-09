@@ -30,6 +30,9 @@ NS_ASSUME_NONNULL_BEGIN
                       duration:(NSTimeInterval)duration
                     completion:(void (^)(SGMixPCMBuffer * _Nullable buffer))completion;
 
+// Returns a locally cached lossless/preview audio file URL for `track`, if already available on disk.
+- (nullable NSURL *)cachedAudioFileForTrack:(SGMixTrack *)track;
+
 @end
 
 NS_ASSUME_NONNULL_END

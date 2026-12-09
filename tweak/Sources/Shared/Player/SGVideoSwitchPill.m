@@ -288,7 +288,7 @@ static char kExpandGlassKey;
 
 - (void)refreshStateAnimated:(BOOL)animated {
     SGMVManager *mgr = [SGMVManager sharedManager];
-    BOOL visible = [mgr isMVFeatureEnabled] && mgr.isVideoModeEnabled && mgr.currentVideoURL != nil;
+    BOOL visible = [mgr isMVFeatureEnabled] && mgr.isVideoModeEnabled && mgr.hasVideo;
     void (^apply)(void) = ^{
         self.alpha = visible ? 1.0 : 0.0;
         self.hidden = !visible;

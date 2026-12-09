@@ -1151,7 +1151,8 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                         for (id s in fmts) {
                             if ([s isKindOfClass:NSDictionary.class] && [s[@"url"] isKindOfClass:NSString.class]) {
                                 found = [NSURL URLWithString:s[@"url"]];
-                                if ([s[@"qualityLabel"] containsString:@"720"]) break;
+                                NSString *qLabel = [s[@"qualityLabel"] isKindOfClass:NSString.class] ? s[@"qualityLabel"] : @"";
+                                if ([qLabel containsString:@"720"]) break;
                             }
                         }
                     }

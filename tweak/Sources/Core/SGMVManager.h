@@ -9,6 +9,7 @@ NS_ASSUME_NONNULL_BEGIN
 #define SGKeyMVMirrors @"spotifyglass.mv.mirrors"
 #define SGKeyMVTimeOffset @"spotifyglass.mv.offset"
 #define SGKeyMVTrackOffsets @"spotifyglass.mv.trackOffsets"
+#define SGKeyHidePlaylistVideo @"spotifyglass.hide.playlistVideo"
 
 extern NSNotificationName const SGMVManagerStatusDidChangeNotification;
 

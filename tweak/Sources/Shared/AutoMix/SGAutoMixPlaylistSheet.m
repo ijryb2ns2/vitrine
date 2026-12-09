@@ -2,6 +2,7 @@
 #import "SGAutoMixAnalyzer.h"
 #import "SGAutoMixEditorViewController.h"
 #import "Core/SGCore.h"
+#import "Core/SGMVManager.h"
 #import "Settings/SGPageStyle.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerState.h"
@@ -672,20 +673,37 @@
 
     __weak typeof(self) weakSelf = self;
     NSString *targetID = [track.trackID copy];
+    void (^playSnippetURL)(NSURL *) = ^(NSURL *u) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) s = weakSelf;
+            if (!s || ![s.previewingTrackID isEqualToString:targetID] || !u) return;
+            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryMixWithOthers error:nil];
+            [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            s.snippetPlayer = [AVPlayer playerWithURL:u];
+            [s.snippetPlayer play];
+        });
+    };
+
     [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTrack:track completion:^(SGMixTrack *updated) {
         if (![weakSelf.previewingTrackID isEqualToString:targetID]) return;
-        NSString *urlStr = updated.previewAudioURL;
-        if (!urlStr.length) {
-            [weakSelf stopSnippetPreview];
-            [weakSelf.tableView reloadData];
+        NSURL *localAudio = [[SGAutoMixAnalyzer sharedAnalyzer] cachedAudioFileForTrack:updated];
+        if (localAudio) {
+            playSnippetURL(localAudio);
             return;
         }
-        NSURL *u = [NSURL URLWithString:urlStr];
-        if (!u) return;
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryMixWithOthers error:nil];
-        [[AVAudioSession sharedInstance] setActive:YES error:nil];
-        weakSelf.snippetPlayer = [AVPlayer playerWithURL:u];
-        [weakSelf.snippetPlayer play];
+        [[SGMVManager sharedManager] fetchAudioStreamForTrack:updated.title
+                                                       artist:updated.artist
+                                                   completion:^(NSURL * _Nullable audioURL, NSTimeInterval dur) {
+            if (audioURL) {
+                playSnippetURL(audioURL);
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (![weakSelf.previewingTrackID isEqualToString:targetID]) return;
+                    [weakSelf stopSnippetPreview];
+                    [weakSelf.tableView reloadData];
+                });
+            }
+        }];
     }];
 }
 
@@ -805,10 +823,12 @@
               previewing:[self.previewingTrackID isEqualToString:cur.trackID]];
 
     __weak typeof(self) weakSelf = self;
+    __weak SGMixPlaylistCell *weakCell = cell;
     cell.onTapDelete = ^{
         typeof(self) s = weakSelf;
-        if (!s) return;
-        NSIndexPath *liveIP = [s.tableView indexPathForCell:cell];
+        SGMixPlaylistCell *c = weakCell;
+        if (!s || !c) return;
+        NSIndexPath *liveIP = [s.tableView indexPathForCell:c];
         if (!liveIP || (NSUInteger)liveIP.row >= s.tracks.count) return;
         SGMixTrack *target = s.tracks[(NSUInteger)liveIP.row];
         if (s.multiSelectMode) {

@@ -317,7 +317,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
     BOOL mixOn = [[SGMixStore sharedStore] isPlaylistMixEnabled:[self resolvedKey]];
     _mixBtn.glowActive = mixOn;
 
-    BOOL showVideo = [[SGMVManager sharedManager] isMVFeatureEnabled] && !SGHidden(SGHidePlaylistVideo);
+    BOOL showVideo = [[SGMVManager sharedManager] isMVFeatureEnabled] && !SGHidden(SGKeyHidePlaylistVideo);
     _videoBtn.hidden = !showVideo;
     _videoBtn.glowActive = showVideo && [[SGMVManager sharedManager] isVideoModeEnabled];
     [self setNeedsLayout];
@@ -352,7 +352,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 
     if (next) {
         SGPlaylistSnapshot *snap = [SGPlaylistTrackReader snapshotFromPageView:self.pageView playlistTitle:title];
-        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTracks:snap.tracks progress:nil completion:^(NSArray<SGMixTrack *> *analyzed) {
+        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTracks:snap.tracks progress:nil completion:^{
             [[NSNotificationCenter defaultCenter] postNotificationName:SGMixPlaylistStateDidChangeNotification object:nil];
         }];
     }

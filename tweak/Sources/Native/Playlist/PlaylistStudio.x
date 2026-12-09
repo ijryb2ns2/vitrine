@@ -101,7 +101,7 @@ static NSString *nativePlaylistTitleOf(UIViewController *headerVC) {
     self.mixButton.glowActive = next;
     if (next) {
         SGPlaylistSnapshot *snap = [SGPlaylistTrackReader snapshotFromPageView:self.page playlistTitle:self.title];
-        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTracks:snap.tracks progress:nil completion:^(NSArray<SGMixTrack *> *analyzed) {
+        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTracks:snap.tracks progress:nil completion:^{
             [[NSNotificationCenter defaultCenter] postNotificationName:SGMixPlaylistStateDidChangeNotification object:nil];
         }];
     }

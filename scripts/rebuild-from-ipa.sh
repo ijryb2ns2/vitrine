@@ -66,8 +66,29 @@ fi
 
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 echo "==> building tweak (SG_DRIVER=$DRIVER, -j$JOBS)"
-env -u MAKELEVEL gmake -C "$ROOT/tweak" sg-audio >/dev/null
-env -u MAKELEVEL gmake -C "$ROOT/tweak" -j"$JOBS" package SG_DRIVER="$DRIVER" >/dev/null
+BUILD_LOG="$WORK/build.log"
+run_make() {
+  if ! env -u MAKELEVEL gmake -C "$ROOT/tweak" "$@" >"$BUILD_LOG" 2>&1; then
+    echo "==> gmake $* failed; last 60 lines:" >&2
+    tail -n 60 "$BUILD_LOG" >&2 || true
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      grep -E '(error:|fatal error:|Undefined symbols|ld: |No such file|layers:)' "$BUILD_LOG" | head -n 10 | while IFS= read -r line; do
+        echo "::error::$line"
+      done
+      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        {
+          echo "### \`gmake $*\` failed"
+          echo '```'
+          tail -n 60 "$BUILD_LOG"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY" || true
+      fi
+    fi
+    return 1
+  fi
+}
+run_make sg-audio
+run_make -j"$JOBS" package SG_DRIVER="$DRIVER"
 TWEAK_DEB="$(ls -t "$ROOT"/tweak/packages/*.deb | head -1)"
 dpkg-deb -x "$TWEAK_DEB" "$WORK/deb"
 
