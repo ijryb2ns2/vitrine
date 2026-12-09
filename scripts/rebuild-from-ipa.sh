@@ -73,7 +73,8 @@ run_make() {
     tail -n 60 "$BUILD_LOG" >&2 || true
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$BUILD_LOG" \
-        | grep -E '(error:|fatal error:|Undefined symbols|ld: |No such file|layers:)' \
+        | grep -v 'ld: warning:' \
+        | grep -E '(error:|fatal error:|Undefined symbols|referenced from:|ld: |No such file|layers:|^[[:space:]]*_[A-Za-z0-9_$.]+|^[[:space:]]*"_)' \
         | awk '!seen[$0]++' \
         | head -n 10 \
         | while IFS= read -r line; do
