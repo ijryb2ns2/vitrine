@@ -52,15 +52,33 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Cache Theos
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: theos
+          key: theos-${{ runner.os }}-v2
+
       - uses: actions/checkout@v5
+        if: steps.cache-theos.outputs.cache-hit != 'true'
         with:
           repository: theos/theos
           path: theos
           submodules: recursive
 
       - name: Install tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install make dpkg ldid
+          MISSING=""
+          command -v gmake >/dev/null 2>&1 || MISSING="$MISSING make"
+          command -v dpkg-deb >/dev/null 2>&1 || MISSING="$MISSING dpkg"
+          command -v ldid >/dev/null 2>&1 || MISSING="$MISSING ldid"
+          if [ -n "$MISSING" ]; then
+            brew install $MISSING
+          fi
           if [ "${{ steps.mode.outputs.kind }}" = "url" ]; then
             python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
           fi
@@ -75,6 +93,13 @@ jobs:
       - name: Build IPA from URL
         if: ${{ steps.mode.outputs.kind == 'url' }}
         run: make release
+
+      - name: Cache flag table for reused run
+        if: ${{ steps.mode.outputs.kind == 'run' }}
+        uses: actions/cache@v4
+        with:
+          path: tweak/Sources/Shared/Flags/SGFlagList.m
+          key: flags-${{ steps.mode.outputs.run_id }}-${{ hashFiles('scripts/extract-flags.py') }}
 
       - name: Download previous vitrine.ipa artifact
         if: ${{ steps.mode.outputs.kind == 'run' }}
@@ -97,6 +122,7 @@ jobs:
         with:
           name: vitrine.ipa
           path: out/*.ipa
+          compression-level: 0
           if-no-files-found: error
 
       - name: Upload to filebin.net
