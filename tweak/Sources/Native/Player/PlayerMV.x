@@ -160,8 +160,9 @@ static void setupNativeMVOn(UIView *tilt, UIView *cover) {
 @implementation SGNativeMVWatcher
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     SPTPlayerTrack *next = nil;
+    Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     for (id obj in state.future) {
-        if ([obj isKindOfClass:SPTPlayerTrack.class]) { next = (SPTPlayerTrack *)obj; break; }
+        if (trackCls && [obj isKindOfClass:trackCls]) { next = (SPTPlayerTrack *)obj; break; }
     }
     NSURL *nextURL = SGPlayerArtworkURLFromMetadata(next.metadata);
     if (!nextURL) {

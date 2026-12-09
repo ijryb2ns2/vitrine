@@ -142,6 +142,7 @@ static SGMixTrack *SGTrackFromPlayerTrack(SPTPlayerTrack *pt, double durationHin
     }
 
     // Supplement with live player queue tracks if visible cells yielded < 3 tracks
+    Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     SPTPlayerState *state = SGPlayerState();
     if (tracks.count < 3 && state.track) {
         SGMixTrack *cur = SGTrackFromPlayerTrack(state.track, state.duration);
@@ -151,7 +152,7 @@ static SGMixTrack *SGTrackFromPlayerTrack(SPTPlayerTrack *pt, double durationHin
             [tracks addObject:cur];
         }
         for (id obj in state.future) {
-            if (![obj isKindOfClass:SPTPlayerTrack.class]) continue;
+            if (!trackCls || ![obj isKindOfClass:trackCls]) continue;
             SGMixTrack *ft = SGTrackFromPlayerTrack((SPTPlayerTrack *)obj, 200.0);
             NSString *fd = [NSString stringWithFormat:@"%@|%@", ft.title.lowercaseString, ft.artist.lowercaseString];
             if ([seen containsObject:fd]) continue;
@@ -172,7 +173,7 @@ static SGMixTrack *SGTrackFromPlayerTrack(SPTPlayerTrack *pt, double durationHin
             }
         }
         for (id obj in state.future) {
-            if (![obj isKindOfClass:SPTPlayerTrack.class]) continue;
+            if (!trackCls || ![obj isKindOfClass:trackCls]) continue;
             SPTPlayerTrack *pt = (SPTPlayerTrack *)obj;
             NSString *ptURI = SGReaderURIString(pt.URI);
             NSString *ptTitle = pt.trackTitle.lowercaseString;

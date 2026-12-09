@@ -410,8 +410,9 @@ static UIView *coverOfImage(UIView *image) {
 
     // Pre-fetch next track artwork for dual-cover AutoMix transitions
     SPTPlayerTrack *next = nil;
+    Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     for (id obj in state.future) {
-        if ([obj isKindOfClass:SPTPlayerTrack.class]) { next = (SPTPlayerTrack *)obj; break; }
+        if (trackCls && [obj isKindOfClass:trackCls]) { next = (SPTPlayerTrack *)obj; break; }
     }
     NSURL *nextArtURL = SGPlayerArtworkURLFromMetadata(next.metadata);
     if (!nextArtURL) {

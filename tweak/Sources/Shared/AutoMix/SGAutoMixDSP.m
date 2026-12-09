@@ -432,8 +432,10 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
 }
 
 static SPTPlayerTrack * _Nullable SGNextFutureTrack(SPTPlayerState *state) {
+    Class trackCls = NSClassFromString(@"SPTPlayerTrack");
+    if (!trackCls) return nil;
     for (id obj in state.future) {
-        if ([obj isKindOfClass:SPTPlayerTrack.class]) return (SPTPlayerTrack *)obj;
+        if ([obj isKindOfClass:trackCls]) return (SPTPlayerTrack *)obj;
     }
     return nil;
 }
