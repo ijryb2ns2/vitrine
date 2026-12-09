@@ -367,7 +367,7 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     [engine connect:node to:engine.mainMixerNode format:format];
 
     NSError *err = nil;
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryMixWithOthers error:nil];
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
     [engine startAndReturnError:&err];
     if (err) {
@@ -429,12 +429,6 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     self.liveMonitorTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         [weakSelf evaluateLiveTransitionTick];
     }];
-}
-
-static NSString *SGURIString(id uri) {
-    if ([uri isKindOfClass:NSURL.class]) return ((NSURL *)uri).absoluteString;
-    if ([uri isKindOfClass:NSString.class]) return (NSString *)uri;
-    return nil;
 }
 
 static SPTPlayerTrack * _Nullable SGNextFutureTrack(SPTPlayerState *state) {

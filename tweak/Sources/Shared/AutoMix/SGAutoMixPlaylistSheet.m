@@ -677,7 +677,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) s = weakSelf;
             if (!s || ![s.previewingTrackID isEqualToString:targetID] || !u) return;
-            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryMixWithOthers error:nil];
+            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
             [[AVAudioSession sharedInstance] setActive:YES error:nil];
             s.snippetPlayer = [AVPlayer playerWithURL:u];
             [s.snippetPlayer play];
