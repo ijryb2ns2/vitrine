@@ -13,7 +13,6 @@ static const CGFloat kPausedScale = 0.84;
 static const CGFloat kCoverMinWidth = 200;
 
 static char kPlateKey;
-static char kMVPillKey;
 static char kMVExpandKey;
 static char kDualCoverKey;
 static NSHashTable<UIView *> *sg_tilts;
@@ -22,6 +21,7 @@ static NSTimer *sg_mvSyncTimer;
 static id sg_mixAnimObserver;
 static UIImage *sg_cachedNextArt;
 static NSString *sg_cachedNextArtKey;
+static NSMutableDictionary<NSString *, UIImage *> *sg_artByTrackKey;
 
 static CGFloat currentScale(void) {
     SPTPlayerState *state = SGPlayerState();
@@ -101,28 +101,24 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
     return CGRectNull;
 }
 
-static __weak UIView *sg_hiddenCover, *sg_hiddenPlate, *sg_hiddenPill, *sg_hiddenExpand;
+static __weak UIView *sg_hiddenCover, *sg_hiddenPlate, *sg_hiddenExpand;
 
 void SGRPlayerSetCoverHidden(BOOL hidden) {
     sg_hiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
     sg_hiddenPlate.alpha = 1;
-    sg_hiddenPill.alpha = 1;
     sg_hiddenExpand.alpha = 1;
-    sg_hiddenCover = sg_hiddenPlate = sg_hiddenPill = sg_hiddenExpand = nil;
+    sg_hiddenCover = sg_hiddenPlate = sg_hiddenExpand = nil;
     if (!hidden) return;
     UIView *tilt = showingTilt();
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     UIView *plate = SGRShadowPlateIn(tilt, &kPlateKey);
-    UIView *pill = objc_getAssociatedObject(tilt, &kMVPillKey);
     UIView *expand = objc_getAssociatedObject(tilt, &kMVExpandKey);
     cover.alpha = 0;
     plate.alpha = 0;
-    if (pill) pill.alpha = 0;
     if (expand) expand.alpha = 0;
     sg_hiddenCover = cover;
     sg_hiddenPlate = plate;
-    sg_hiddenPill = pill;
     sg_hiddenExpand = expand;
 }
 
@@ -172,22 +168,17 @@ static void setupMVOverlayOn(UIView *tilt, UIView *cover) {
         UIView *t = weakTilt, *c = weakCover;
         if (!t || !c || c == sg_hiddenCover) return;
         UIView *plate = SGRShadowPlateIn(t, &kPlateKey);
-        UIView *pBtn = objc_getAssociatedObject(t, &kMVPillKey);
         UIView *eBtn = objc_getAssociatedObject(t, &kMVExpandKey);
-        [UIView animateWithDuration:0.18 animations:^{
-            c.alpha = visible ? 0.0 : (SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1.0);
-            plate.alpha = visible ? 0.0 : 1.0;
-            if (pBtn && !pBtn.hidden) pBtn.alpha = visible ? 0.0 : 1.0;
-            if (eBtn && !eBtn.hidden) eBtn.alpha = visible ? 0.0 : 1.0;
-        }];
+        // Snap underlying Spotify cover out when dual starts, and restore immediately before dual fades out (zero flash!)
+        c.alpha = visible ? 0.0 : (SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1.0);
+        plate.alpha = visible ? 0.0 : 1.0;
+        if (eBtn && !eBtn.hidden) eBtn.alpha = visible ? 0.0 : 1.0;
     };
     [dual attachToHostView:tilt coverFrame:cover.frame];
 
-    BOOL showPill = [mgr isMVFeatureEnabled] && !SGHidden(SGKeyHideVideoSwitch);
-    SGVideoSwitchPill *pill = objc_getAssociatedObject(tilt, &kMVPillKey);
+    BOOL showControls = [mgr isMVFeatureEnabled] && !SGHidden(SGKeyHideVideoSwitch);
     SGVideoExpandButton *expand = objc_getAssociatedObject(tilt, &kMVExpandKey);
-    if (!showPill) {
-        pill.hidden = YES;
+    if (!showControls) {
         expand.hidden = YES;
         return;
     }
@@ -195,21 +186,6 @@ static void setupMVOverlayOn(UIView *tilt, UIView *cover) {
     CGRect coverFrame = cover.frame;
     BOOL padSized = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad || coverFrame.size.width >= 420.0);
     CGFloat edgePad = padSized ? 16.0 : 12.0;
-
-    if (!pill) {
-        pill = [[SGVideoSwitchPill alloc] initWithFrame:CGRectZero];
-        [tilt addSubview:pill];
-        objc_setAssociatedObject(tilt, &kMVPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    pill.padSized = padSized;
-    pill.hidden = NO;
-    [pill refreshStateAnimated:NO];
-    CGSize sz = [pill intrinsicContentSize];
-    CGRect pFrame = CGRectMake(CGRectGetMinX(coverFrame) + edgePad,
-                               CGRectGetMaxY(coverFrame) - sz.height - edgePad,
-                               sz.width, sz.height);
-    if (!CGRectEqualToRect(pill.frame, pFrame)) pill.frame = pFrame;
-    [tilt bringSubviewToFront:pill];
 
     if (!expand) {
         expand = [[SGVideoExpandButton alloc] initWithFrame:CGRectZero];
@@ -408,22 +384,44 @@ static UIView *coverOfImage(UIView *image) {
         scaleEveryCover(YES);
     }
 
-    // Pre-fetch next track artwork for dual-cover AutoMix transitions
+    // Pre-fetch next track artwork for dual-cover AutoMix transitions (retained by URL key so track swap never loses it)
     SPTPlayerTrack *next = nil;
     Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     for (id obj in state.future) {
         if (trackCls && [obj isKindOfClass:trackCls]) { next = (SPTPlayerTrack *)obj; break; }
     }
+    NSURL *curArtURL = SGPlayerArtworkURLFromMetadata(state.track.metadata);
     NSURL *nextArtURL = SGPlayerArtworkURLFromMetadata(next.metadata);
+    if (curArtURL && !sg_artByTrackKey[curArtURL.absoluteString]) {
+        NSString *ck = curArtURL.absoluteString;
+        [[NSURLSession.sharedSession dataTaskWithURL:curArtURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+            UIImage *img = data ? [UIImage imageWithData:data] : nil;
+            if (img) dispatch_async(dispatch_get_main_queue(), ^{
+                if (sg_artByTrackKey.count > 6) [sg_artByTrackKey removeAllObjects];
+                sg_artByTrackKey[ck] = img;
+            });
+        }] resume];
+    }
     if (!nextArtURL) {
         sg_cachedNextArt = nil;
         sg_cachedNextArtKey = nil;
-    } else if (![nextArtURL.absoluteString isEqualToString:sg_cachedNextArtKey]) {
-        sg_cachedNextArtKey = nextArtURL.absoluteString;
-        [[NSURLSession.sharedSession dataTaskWithURL:nextArtURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-            UIImage *img = data ? [UIImage imageWithData:data] : nil;
-            if (img) dispatch_async(dispatch_get_main_queue(), ^{ sg_cachedNextArt = img; });
-        }] resume];
+    } else {
+        NSString *nk = nextArtURL.absoluteString;
+        UIImage *cached = sg_artByTrackKey[nk];
+        if (cached) {
+            sg_cachedNextArt = cached;
+            sg_cachedNextArtKey = nk;
+        } else if (![nk isEqualToString:sg_cachedNextArtKey]) {
+            sg_cachedNextArtKey = nk;
+            [[NSURLSession.sharedSession dataTaskWithURL:nextArtURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+                UIImage *img = data ? [UIImage imageWithData:data] : nil;
+                if (img) dispatch_async(dispatch_get_main_queue(), ^{
+                    if (sg_artByTrackKey.count > 6) [sg_artByTrackKey removeAllObjects];
+                    sg_artByTrackKey[nk] = img;
+                    if ([nk isEqualToString:sg_cachedNextArtKey]) sg_cachedNextArt = img;
+                });
+            }] resume];
+        }
     }
 
     SPTPlayerTrack *track = state.track;
@@ -449,6 +447,7 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
     %init;
     sg_tilts = [NSHashTable weakObjectsHashTable];
     sg_covers = [NSMapTable weakToWeakObjectsMapTable];
+    sg_artByTrackKey = [NSMutableDictionary dictionary];
     sg_artworkWatcher = [SGRPlayerArtworkWatcher new];
     SGAddPlayerStateObserver(sg_artworkWatcher);
 
@@ -463,27 +462,36 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
     sg_mixAnimObserver = [[NSNotificationCenter defaultCenter]
         addObserverForName:SGAutoMixTransitionNotification
                     object:nil
-                     queue:nil
+                     queue:NSOperationQueue.mainQueue
                 usingBlock:^(NSNotification *note) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIView *tilt = showingTilt();
-            UIView *cover = coverIn(tilt);
-            if (!tilt || !cover) return;
-            SGDualCoverTransitionOverlay *dual = objc_getAssociatedObject(tilt, &kDualCoverKey);
-            if (!dual) return;
+        UIView *tilt = showingTilt();
+        UIView *cover = coverIn(tilt);
+        if (!tilt || !cover || cover == sg_hiddenCover) return;
+        SGDualCoverTransitionOverlay *dual = objc_getAssociatedObject(tilt, &kDualCoverKey);
+        if (!dual) return;
+        if (!SGFlag(SGKeyAutoMixDualCover, YES)) {
+            [dual hideAnimated:NO];
+            return;
+        }
+        NSString *phase = note.userInfo[@"phase"];
+        SPTPlayerState *st = SGPlayerState();
+        UIImage *curArt = snapshotCoverImage(cover);
+        NSString *curURLKey = SGPlayerArtworkURLFromMetadata(st.track.metadata).absoluteString;
+        if (!curArt && curURLKey.length) curArt = sg_artByTrackKey[curURLKey];
+
+        if ([phase isEqualToString:@"prepare"]) {
+            [dual attachToHostView:tilt coverFrame:cover.frame];
+            [dual prepareWithOutgoingImage:curArt incomingImage:sg_cachedNextArt];
+        } else if ([phase isEqualToString:@"start"]) {
+            NSTimeInterval dur = [note.userInfo[@"duration"] doubleValue];
+            [dual attachToHostView:tilt coverFrame:cover.frame];
+            [dual startTransitionWithDuration:(dur > 1.0 ? dur : 6.0) outgoingImage:curArt incomingImage:sg_cachedNextArt];
+        } else if ([phase isEqualToString:@"incoming"]) {
+            UIImage *inArt = (curURLKey.length ? sg_artByTrackKey[curURLKey] : nil) ?: curArt ?: sg_cachedNextArt;
+            [dual advanceToIncomingPhaseWithImage:inArt];
+        } else if ([phase isEqualToString:@"end"] || !phase) {
             BOOL active = [note.userInfo[@"active"] boolValue];
-            if (active && SGFlag(SGKeyAutoMixDualCover, YES) && cover != sg_hiddenCover) {
-                double p = [note.userInfo[@"progress"] doubleValue];
-                BOOL inPhase = [note.userInfo[@"isIncomingPhase"] boolValue];
-                UIImage *curImg = snapshotCoverImage(cover);
-                [dual attachToHostView:tilt coverFrame:cover.frame];
-                [dual updateWithProgress:p
-                           outgoingImage:(inPhase ? nil : curImg)
-                           incomingImage:(inPhase ? (curImg ?: sg_cachedNextArt) : sg_cachedNextArt)
-                         isIncomingPhase:inPhase];
-            } else {
-                [dual hideAnimated:YES];
-            }
-        });
+            if (!active) [dual hideAnimated:YES];
+        }
     }];
 }

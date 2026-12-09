@@ -12,12 +12,21 @@ NS_ASSUME_NONNULL_BEGIN
 #define SGKeyHidePlaylistVideo @"spotifyglass.hide.playlistVideo"
 
 extern NSNotificationName const SGMVManagerStatusDidChangeNotification;
+extern NSNotificationName const SGMVAvailabilityDidChangeNotification;
+extern NSNotificationName const SGMVPlaylistVideoFilterDidChangeNotification;
 
 typedef NS_ENUM(NSInteger, SGMVLoadState) {
     SGMVLoadStateIdle = 0,
     SGMVLoadStateSearching,
     SGMVLoadStateReady,
     SGMVLoadStateUnavailable,
+};
+
+typedef NS_ENUM(NSInteger, SGMVAvailability) {
+    SGMVAvailabilityUnknown = 0,
+    SGMVAvailabilityChecking,
+    SGMVAvailabilityAvailable,
+    SGMVAvailabilityUnavailable,
 };
 
 @interface SGMVCandidate : NSObject
@@ -74,6 +83,17 @@ typedef NS_ENUM(NSInteger, SGMVLoadState) {
 
 // Returns YES if MV feature is enabled in Mod Settings.
 - (BOOL)isMVFeatureEnabled;
+
+// Lightweight cached MV availability check for playlist row badges & inline video filtering.
+- (SGMVAvailability)availabilityForTrack:(NSString *)trackName artist:(nullable NSString *)artistName;
+- (void)checkMVAvailabilityForTrack:(NSString *)trackName
+                             artist:(nullable NSString *)artistName
+                         completion:(nullable void (^)(BOOL available))completion;
+
+// Inline playlist Video filter mode (keeps only tracks with a music video in the playlist).
+- (BOOL)isPlaylistVideoFilterEnabled:(NSString *)playlistKey;
+- (void)setPlaylistVideoFilterEnabled:(BOOL)enabled forPlaylist:(NSString *)playlistKey;
+- (BOOL)togglePlaylistVideoFilter:(NSString *)playlistKey;
 
 // Presents a responsive fullscreen MV viewer (adaptive for iPhone & iPad, with PiP on iPad).
 - (void)presentFullscreenMVFrom:(UIViewController *)presenter;

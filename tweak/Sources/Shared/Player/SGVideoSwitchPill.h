@@ -15,13 +15,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshStateAnimated:(BOOL)animated;
 @end
 
-// 3-Stage AutoMix Dual-Cover Transition Overlay (IMG_0098 -> IMG_0099 -> IMG_0100):
-//   1. Outgoing cover shrinks & shifts left while incoming peeks from right
-//   2. Both covers sit side-by-side at reduced size over ambient background
-//   3. Outgoing slides/fades out left while incoming expands cleanly to 100%
+// 3-Stage AutoMix Dual-Cover Transition Overlay (GPU-accelerated 60/120 FPS via CADisplayLink + CGAffineTransform):
+//   0. Pre-stage (prepare): preloads outgoing & incoming artwork with zero first-frame hitch
+//   1. Split: outgoing cover scales smoothly to left slot while incoming glides in from right
+//   2. Side-by-side hold: both covers sit side-by-side over warm ambient glow with incoming rim accent
+//   3. Direct completion: outgoing exits left while incoming expands directly to 100% centered cover
 @interface SGDualCoverTransitionOverlay : UIView
 @property (nonatomic, copy, nullable) void (^onVisibilityChanged)(BOOL visible);
+@property (nonatomic, assign, readonly) BOOL isTransitioning;
 - (void)attachToHostView:(UIView *)hostView coverFrame:(CGRect)coverFrame;
+- (void)prepareWithOutgoingImage:(nullable UIImage *)outImg incomingImage:(nullable UIImage *)inImg;
+- (void)startTransitionWithDuration:(NSTimeInterval)duration
+                      outgoingImage:(nullable UIImage *)outImg
+                      incomingImage:(nullable UIImage *)inImg;
+- (void)advanceToIncomingPhaseWithImage:(nullable UIImage *)inImg;
 - (void)updateWithProgress:(double)progress
              outgoingImage:(nullable UIImage *)outImg
              incomingImage:(nullable UIImage *)inImg

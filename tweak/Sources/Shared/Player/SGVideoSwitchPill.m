@@ -37,8 +37,8 @@ static char kPillGlassKey;
 - (instancetype)initWithFrame:(CGRect)frame {
     if (self = [super initWithFrame:frame]) {
         _padSized = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
-        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.65];
-        self.layer.cornerRadius = _padSized ? 19.0 : 17.0;
+        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.68];
+        self.layer.cornerRadius = _padSized ? 17.0 : 16.0;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 0.75;
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
@@ -52,13 +52,13 @@ static char kPillGlassKey;
 
         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
         _spinner.translatesAutoresizingMaskIntoConstraints = NO;
-        _spinner.transform = CGAffineTransformMakeScale(0.68, 0.68);
+        _spinner.transform = CGAffineTransformMakeScale(0.66, 0.66);
         _spinner.color = UIColor.whiteColor;
         _spinner.hidesWhenStopped = YES;
 
         _label = [UILabel new];
         _label.translatesAutoresizingMaskIntoConstraints = NO;
-        _label.font = [UIFont systemFontOfSize:(_padSized ? 13.5 : 12.5) weight:UIFontWeightSemibold];
+        _label.font = [UIFont systemFontOfSize:(_padSized ? 13.0 : 12.0) weight:UIFontWeightSemibold];
         _label.textColor = UIColor.whiteColor;
         _label.text = @"Switch to video";
 
@@ -66,9 +66,9 @@ static char kPillGlassKey;
         [self addSubview:_spinner];
         [self addSubview:_label];
 
-        CGFloat iconSz = _padSized ? 16.0 : 15.0;
-        CGFloat leadPad = _padSized ? 13.0 : 11.0;
-        CGFloat trailPad = _padSized ? 14.0 : 12.0;
+        CGFloat iconSz = _padSized ? 15.0 : 14.0;
+        CGFloat leadPad = _padSized ? 12.0 : 10.0;
+        CGFloat trailPad = _padSized ? 13.0 : 11.0;
 
         [NSLayoutConstraint activateConstraints:@[
             [_icon.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:leadPad],
@@ -114,22 +114,23 @@ static char kPillGlassKey;
 - (void)setPadSized:(BOOL)padSized {
     if (_padSized == padSized) return;
     _padSized = padSized;
-    _label.font = [UIFont systemFontOfSize:(padSized ? 13.5 : 12.5) weight:UIFontWeightSemibold];
+    _label.font = [UIFont systemFontOfSize:(padSized ? 13.0 : 12.0) weight:UIFontWeightSemibold];
     [self invalidateIntrinsicContentSize];
     [self setNeedsLayout];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    self.layer.cornerRadius = self.bounds.size.height * 0.5;
     UIVisualEffectView *glass = SGGlassFor(self, &kPillGlassKey);
     glass.frame = self.bounds;
-    SGShapeGlass(glass, self.bounds.size.height / 2.0, YES);
+    SGShapeGlass(glass, self.bounds.size.height * 0.5, YES);
 }
 
 - (CGSize)intrinsicContentSize {
     [_label sizeToFit];
-    CGFloat h = _padSized ? 38.0 : 34.0;
-    CGFloat extra = _padSized ? 49.0 : 44.0;
+    CGFloat h = _padSized ? 34.0 : 32.0;
+    CGFloat extra = _padSized ? 44.0 : 40.0;
     return CGSizeMake(extra + ceil(_label.bounds.size.width), h);
 }
 
@@ -312,15 +313,24 @@ static char kExpandGlassKey;
 
 @end
 
-#pragma mark - SGDualCoverTransitionOverlay (IMG_0098 -> IMG_0099 -> IMG_0100)
+#pragma mark - SGDualCoverTransitionOverlay (60/120 FPS GPU Transform Engine)
 
 @implementation SGDualCoverTransitionOverlay {
     CAGradientLayer *_glowLayer;
+    CALayer *_inRimLayer;
     UIView *_outShadow;
     UIView *_inShadow;
     UIImageView *_outCard;
     UIImageView *_inCard;
+    CADisplayLink *_displayLink;
+    CGFloat _laidOutBaseSide;
     BOOL _visible;
+    BOOL _incomingPhaseReached;
+    CFTimeInterval _phaseStartTime;
+    NSTimeInterval _outPhaseDuration;
+    NSTimeInterval _inPhaseDuration;
+    double _incomingStartProgress;
+    double _progress;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -333,8 +343,8 @@ static char kExpandGlassKey;
         _glowLayer = [CAGradientLayer layer];
         _glowLayer.type = kCAGradientLayerRadial;
         _glowLayer.colors = @[
-            (id)[UIColor colorWithRed:0.96 green:0.68 blue:0.32 alpha:0.26].CGColor,
-            (id)[UIColor colorWithRed:0.32 green:0.42 blue:0.75 alpha:0.12].CGColor,
+            (id)[UIColor colorWithRed:0.96 green:0.68 blue:0.32 alpha:0.28].CGColor,
+            (id)[UIColor colorWithRed:0.32 green:0.42 blue:0.75 alpha:0.14].CGColor,
             (id)UIColor.clearColor.CGColor,
         ];
         _glowLayer.locations = @[@0.0, @0.55, @1.0];
@@ -350,17 +360,34 @@ static char kExpandGlassKey;
         [_outShadow addSubview:_outCard];
         [_inShadow addSubview:_inCard];
 
+        _inRimLayer = [CALayer layer];
+        _inRimLayer.borderWidth = 2.0;
+        _inRimLayer.borderColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.55 alpha:0.72].CGColor;
+        _inRimLayer.cornerRadius = 14.0;
+        _inRimLayer.cornerCurve = kCACornerCurveContinuous;
+        _inRimLayer.opacity = 0.0;
+        [_inCard.layer addSublayer:_inRimLayer];
+
         [self addSubview:_outShadow];
         [self addSubview:_inShadow];
     }
     return self;
 }
 
+- (void)dealloc {
+    [_displayLink invalidate];
+    _displayLink = nil;
+}
+
+- (BOOL)isTransitioning {
+    return _visible;
+}
+
 - (UIView *)makeShadowContainer {
     UIView *v = [UIView new];
     v.clipsToBounds = NO;
     v.layer.shadowColor = UIColor.blackColor.CGColor;
-    v.layer.shadowOpacity = 0.42;
+    v.layer.shadowOpacity = 0.44;
     v.layer.shadowRadius = 18;
     v.layer.shadowOffset = CGSizeMake(0, 10);
     return v;
@@ -369,7 +396,7 @@ static char kExpandGlassKey;
 - (UIImageView *)makeCoverCard {
     UIImageView *iv = [UIImageView new];
     iv.contentMode = UIViewContentModeScaleAspectFill;
-    iv.layer.cornerRadius = 12;
+    iv.layer.cornerRadius = 14;
     iv.layer.cornerCurve = kCACornerCurveContinuous;
     iv.clipsToBounds = YES;
     iv.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1.0];
@@ -387,18 +414,189 @@ static char kExpandGlassKey;
     [hostView bringSubviewToFront:self];
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    _glowLayer.frame = CGRectInset(self.bounds, -32, -32);
+- (void)ensureStaticCardGeometry {
+    CGSize sz = self.bounds.size;
+    CGFloat baseSide = MIN(sz.width, sz.height);
+    if (baseSide < 40.0) return;
+    if (fabs(baseSide - _laidOutBaseSide) < 0.5) return;
+    _laidOutBaseSide = baseSide;
+
+    // Set bounds + shadowPath ONCE; all per-frame animation uses pure GPU transforms & alpha!
+    CGRect cardBounds = CGRectMake(0, 0, baseSide, baseSide);
+    CGPoint centerPt = CGPointMake(sz.width * 0.5, sz.height * 0.5);
+
+    _outShadow.transform = CGAffineTransformIdentity;
+    _outShadow.bounds = cardBounds;
+    _outShadow.center = centerPt;
+    _outCard.frame = cardBounds;
+    _outShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:cardBounds cornerRadius:14.0].CGPath;
+
+    _inShadow.transform = CGAffineTransformIdentity;
+    _inShadow.bounds = cardBounds;
+    _inShadow.center = centerPt;
+    _inCard.frame = cardBounds;
+    _inRimLayer.frame = cardBounds;
+    _inShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:cardBounds cornerRadius:14.0].CGPath;
 }
 
-- (void)positionShadow:(UIView *)shadow card:(UIImageView *)card center:(CGPoint)c side:(CGFloat)side radius:(CGFloat)rad alpha:(CGFloat)alpha {
-    CGRect frame = CGRectMake(c.x - side * 0.5, c.y - side * 0.5, side, side);
-    shadow.frame = frame;
-    shadow.alpha = alpha;
-    card.frame = shadow.bounds;
-    card.layer.cornerRadius = rad;
-    shadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadow.bounds cornerRadius:rad].CGPath;
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _glowLayer.frame = CGRectInset(self.bounds, -36, -36);
+    [CATransaction commit];
+    if (!_visible) [self ensureStaticCardGeometry];
+}
+
+- (void)applyTransformFrameAtProgress:(double)progress {
+    [self ensureStaticCardGeometry];
+    CGSize sz = self.bounds.size;
+    CGFloat baseSide = _laidOutBaseSide;
+    if (baseSide < 40.0 || sz.width < 40.0) return;
+
+    CGFloat W = sz.width;
+    CGFloat pairGap = MAX(10.0, baseSide * 0.036);
+    CGFloat pairSide = (baseSide - pairGap) * 0.50;
+    CGFloat pairScale = pairSide / baseSide;
+    CGFloat dx = (pairSide + pairGap) * 0.50;
+
+    double p = SGClamp01(progress);
+    CGFloat outScale = 1.0, outTx = 0.0, outAlpha = 1.0;
+    CGFloat inScale = pairScale, inTx = dx, inAlpha = 0.0;
+    float rimOpacity = 0.0f;
+
+    if (p < 0.26) {
+        // Stage 1: Outgoing shrinks smoothly to left slot while Incoming glides in from right
+        double u = SGSmoothstep(p / 0.26);
+        outScale = SGLerp(1.0, pairScale, u);
+        outTx = SGLerp(0.0, -dx, u);
+        outAlpha = 1.0;
+
+        double uIn = SGSmoothstep((p - 0.03) / 0.23);
+        inScale = SGLerp(pairScale * 0.86, pairScale, uIn);
+        inTx = SGLerp(W * 0.56, dx, uIn);
+        inAlpha = uIn;
+        rimOpacity = (float)(0.45 * uIn);
+    } else if (p < 0.66) {
+        // Stage 2 (IMG_0099): Both covers sit side-by-side cleanly with luminous incoming highlight
+        outScale = pairScale;
+        outTx = -dx;
+        outAlpha = 1.0;
+
+        inScale = pairScale;
+        inTx = dx;
+        inAlpha = 1.0;
+        double holdU = (p - 0.26) / 0.40;
+        rimOpacity = (float)(0.55 + 0.35 * sin(holdU * M_PI));
+    } else {
+        // Stage 3: Outgoing slides/fades left; Incoming expands smoothly directly to 100% centered cover!
+        double u = SGSmoothstep((p - 0.66) / 0.34);
+        outScale = SGLerp(pairScale, pairScale * 0.72, u);
+        outTx = SGLerp(-dx, -W * 0.54, u);
+        outAlpha = MAX(0.0, 1.0 - SGSmoothstep(u * 1.35));
+
+        inScale = SGLerp(pairScale, 1.0, u);
+        inTx = SGLerp(dx, 0.0, u);
+        inAlpha = 1.0;
+        rimOpacity = (float)(0.65 * (1.0 - u));
+    }
+
+    UIView *desiredTop = (p >= 0.66) ? _inShadow : _outShadow;
+    if (self.subviews.lastObject != desiredTop) [self bringSubviewToFront:desiredTop];
+
+    _outShadow.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(outScale, outScale),
+                                                   CGAffineTransformMakeTranslation(outTx, 0.0));
+    _outShadow.alpha = outAlpha;
+
+    _inShadow.transform = CGAffineTransformConcat(CGAffineTransformMakeScale(inScale, inScale),
+                                                  CGAffineTransformMakeTranslation(inTx, 0.0));
+    _inShadow.alpha = inAlpha;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _glowLayer.opacity = (float)(0.88 * sin(p * M_PI));
+    _inRimLayer.opacity = rimOpacity;
+    [CATransaction commit];
+}
+
+- (void)prepareWithOutgoingImage:(nullable UIImage *)outImg incomingImage:(nullable UIImage *)inImg {
+    [self ensureStaticCardGeometry];
+    if (outImg) _outCard.image = outImg;
+    if (inImg) _inCard.image = inImg;
+}
+
+- (void)startTransitionWithDuration:(NSTimeInterval)duration
+                      outgoingImage:(nullable UIImage *)outImg
+                      incomingImage:(nullable UIImage *)inImg {
+    if (outImg) _outCard.image = outImg;
+    if (inImg) _inCard.image = inImg;
+
+    _outPhaseDuration = MAX(2.0, duration);
+    _inPhaseDuration = 0.72;
+    _incomingPhaseReached = NO;
+    _incomingStartProgress = 0.56;
+    _progress = 0.0;
+    _phaseStartTime = CACurrentMediaTime();
+
+    [self ensureStaticCardGeometry];
+    [self applyTransformFrameAtProgress:0.0];
+
+    if (!_visible) {
+        _visible = YES;
+        self.alpha = 1.0;
+        if (self.onVisibilityChanged) self.onVisibilityChanged(YES);
+    }
+
+    [_displayLink invalidate];
+    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLink:)];
+    if (@available(iOS 15.0, *)) {
+        _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    }
+    [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)advanceToIncomingPhaseWithImage:(nullable UIImage *)inImg {
+    if (inImg) _inCard.image = inImg;
+    if (!_visible) return;
+    if (!_incomingPhaseReached) {
+        _incomingPhaseReached = YES;
+        _phaseStartTime = CACurrentMediaTime();
+        _incomingStartProgress = MAX(0.62, _progress);
+    }
+}
+
+- (void)onDisplayLink:(CADisplayLink *)link {
+    if (!_visible) {
+        [link invalidate];
+        _displayLink = nil;
+        return;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!_incomingPhaseReached) {
+        double elapsed = now - _phaseStartTime;
+        double splitDur = 0.55;
+        double target;
+        if (elapsed <= splitDur) {
+            target = 0.28 * SGSmoothstep(elapsed / splitDur);
+        } else {
+            double holdSpan = MAX(1.0, _outPhaseDuration - splitDur);
+            double holdU = SGClamp01((elapsed - splitDur) / holdSpan);
+            target = 0.28 + 0.34 * holdU;
+        }
+        if (target > _progress) _progress = target;
+        [self applyTransformFrameAtProgress:_progress];
+    } else {
+        double elapsed = now - _phaseStartTime;
+        double u = SGClamp01(elapsed / MAX(0.25, _inPhaseDuration));
+        double target = _incomingStartProgress + (1.0 - _incomingStartProgress) * u;
+        if (target > _progress) _progress = target;
+        [self applyTransformFrameAtProgress:_progress];
+        if (u >= 1.0) {
+            [_displayLink invalidate];
+            _displayLink = nil;
+            [self hideAnimated:YES];
+        }
+    }
 }
 
 - (void)updateWithProgress:(double)progress
@@ -408,90 +606,29 @@ static char kExpandGlassKey;
     if (!isIncomingPhase) {
         if (outImg) _outCard.image = outImg;
         if (inImg) _inCard.image = inImg;
-    } else {
-        // Track has switched: keep captured outgoing cover on the left, refresh incoming cover on the right!
-        if (inImg) _inCard.image = inImg;
-        else if (outImg) _inCard.image = outImg;
+    } else if (inImg) {
+        _inCard.image = inImg;
     }
-
-    CGSize sz = self.bounds.size;
-    if (sz.width < 40 || sz.height < 40) return;
-
-    CGFloat W = sz.width;
-    CGFloat H = sz.height;
-    CGFloat fullSide = MIN(W, H);
-    CGFloat midY = H * 0.5;
-    CGFloat pairGap = MAX(10.0, fullSide * 0.036);
-    CGFloat pairSide = (fullSide - pairGap) * 0.50;
-    CGFloat leftSlotX = W * 0.50 - (pairSide + pairGap) * 0.50;
-    CGFloat rightSlotX = W * 0.50 + (pairSide + pairGap) * 0.50;
-
-    double p = SGClamp01(progress);
-
-    CGFloat outSide, outX, outAlpha, outRad;
-    CGFloat inSide, inX, inAlpha, inRad;
-
-    if (p < 0.28) {
-        // Stage 1 (IMG_0098): Outgoing shrinks & slides left; Incoming peeks in from right
-        double u = SGSmoothstep(p / 0.28);
-        outSide = SGLerp(fullSide, pairSide, u);
-        outX = SGLerp(W * 0.50, leftSlotX, u);
-        outAlpha = 1.0;
-        outRad = SGLerp(14.0, 10.0, u);
-
-        double uIn = SGSmoothstep((p - 0.04) / 0.24);
-        inSide = SGLerp(pairSide * 0.86, pairSide, u);
-        inX = SGLerp(W + pairSide * 0.42, rightSlotX, u);
-        inAlpha = uIn;
-        inRad = 10.0;
-    } else if (p < 0.72) {
-        // Stage 2 (IMG_0099): Both covers sit side-by-side cleanly merged at reduced scale
-        outSide = pairSide;
-        outX = leftSlotX;
-        outAlpha = 1.0;
-        outRad = 10.0;
-
-        inSide = pairSide;
-        inX = rightSlotX;
-        inAlpha = 1.0;
-        inRad = 10.0;
-    } else {
-        // Stage 3 (IMG_0100): Outgoing slides/fades left; Incoming expands smoothly from right slot to 100%
-        double u = SGSmoothstep((p - 0.72) / 0.28);
-        outSide = SGLerp(pairSide, pairSide * 0.74, u);
-        outX = SGLerp(leftSlotX, -pairSide * 0.45, u);
-        outAlpha = 1.0 - SGSmoothstep(u * 1.25);
-        outRad = 10.0;
-
-        inSide = SGLerp(pairSide, fullSide, u);
-        inX = SGLerp(rightSlotX, W * 0.50, u);
-        inAlpha = 1.0;
-        inRad = SGLerp(10.0, 14.0, u);
-    }
-
-    // Bring expanding incoming cover above outgoing during Stage 3 zoom
-    if (p >= 0.72) [self bringSubviewToFront:_inShadow];
-    else [self bringSubviewToFront:_outShadow];
-
-    [self positionShadow:_outShadow card:_outCard center:CGPointMake(outX, midY) side:outSide radius:outRad alpha:outAlpha];
-    [self positionShadow:_inShadow card:_inCard center:CGPointMake(inX, midY) side:inSide radius:inRad alpha:inAlpha];
-    _glowLayer.opacity = (float)(0.85 * sin(p * M_PI));
 
     if (!_visible) {
         _visible = YES;
+        self.alpha = 1.0;
         if (self.onVisibilityChanged) self.onVisibilityChanged(YES);
-        [UIView animateWithDuration:0.22 animations:^{
-            self.alpha = 1.0;
-        }];
     }
+    _progress = SGClamp01(progress);
+    [self applyTransformFrameAtProgress:_progress];
 }
 
 - (void)hideAnimated:(BOOL)animated {
+    [_displayLink invalidate];
+    _displayLink = nil;
+    _incomingPhaseReached = NO;
+    _progress = 0.0;
     if (!_visible && self.alpha <= 0.01) return;
     _visible = NO;
     if (self.onVisibilityChanged) self.onVisibilityChanged(NO);
     if (animated) {
-        [UIView animateWithDuration:0.26 animations:^{
+        [UIView animateWithDuration:0.16 animations:^{
             self.alpha = 0.0;
         } completion:^(BOOL finished) {
             if (!self->_visible) {

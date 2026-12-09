@@ -30,8 +30,10 @@
 // (the creator, and the length line, already in the app's language). Its buttons draw Spotify's glyphs and
 // fire Spotify's own concealed controls, so every action, state and language stays Spotify's.
 #import "Core/SGCore.h"
+#import "Core/SGMVManager.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/AutoMix/SGAutoMixPlaylistSheet.h"
+#import "Shared/AutoMix/SGPlaylistTrackReader.h"
 #import "Shared/Player/SGMVPlaylistSheet.h"
 #import "Playlist.h"
 #import <objc/message.h>
@@ -121,8 +123,10 @@ static UIView *firstOfClass(UIView *root, Class wanted) {
 @implementation SGRPlaylistHero {
     CAGradientLayer *_scrim, *_dissolve;   // the dissolve is the layer's mask
     __weak UIImageView *_cover;
+    BOOL _hasFaceCrop;
+    CGFloat _faceTopUIKit, _faceBottomUIKit;
+    __weak UIImage *_analyzedImage;
 }
-
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
@@ -152,6 +156,8 @@ static UIView *firstOfClass(UIView *root, Class wanted) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
+    if (!CGRectEqualToRect(_picture.frame, bounds)) _picture.frame = bounds;
+    [self sgr_applyFaceCrop];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _scrim.frame = CGRectMake(0, 0, bounds.size.width, MIN(kTopScrim, bounds.size.height));
@@ -169,19 +175,46 @@ static UIView *firstOfClass(UIView *root, Class wanted) {
     __weak SGRPlaylistHero *weakSelf = self;
     SGRObserveImage(source, ^(UIImageView *view) { [weakSelf takeCover:view late:YES]; });
 }
-- (void)sgr_focusFacesInImage:(UIImage *)image {
-    if (!image || !image.CGImage) return;
-    CGSize viewSize = _picture.bounds.size;
-    CGSize imgSize = image.size;
-    if (viewSize.width <= 0 || viewSize.height <= 0 || imgSize.width <= 0 || imgSize.height <= 0) return;
 
-    CGFloat imgAspect = imgSize.width / imgSize.height;
+- (void)sgr_applyFaceCrop {
+    UIImage *image = _picture.image;
+    CGSize viewSize = _picture.bounds.size;
+    if (!image || viewSize.width <= 1 || viewSize.height <= 1 || image.size.width <= 1 || image.size.height <= 1) return;
+
+    CGFloat imgAspect = image.size.width / image.size.height;
     CGFloat viewAspect = viewSize.width / viewSize.height;
-    if (viewAspect <= imgAspect) {
+    if (viewAspect <= imgAspect + 0.01) {
+        _picture.contentMode = UIViewContentModeScaleAspectFill;
         _picture.layer.contentsRect = CGRectMake(0, 0, 1, 1);
         return;
     }
-    CGFloat visibleFraction = imgAspect / viewAspect;
+
+    // Wide hero (iPad landscape/portrait banner): slice vertical window [cropY, cropY + visibleFraction].
+    CGFloat visibleFraction = MIN(1.0, MAX(0.05, imgAspect / viewAspect));
+    CGFloat maxCropY = MAX(0.0, 1.0 - visibleFraction);
+    CGFloat cropY = maxCropY * 0.25; // Slight upper-balanced crop for general covers
+
+    if (_hasFaceCrop && _analyzedImage == image) {
+        CGFloat faceHeight = MAX(0.04, _faceBottomUIKit - _faceTopUIKit);
+        CGFloat headTop = MAX(0.0, _faceTopUIKit - faceHeight * 0.82);
+        CGFloat desiredCropY = headTop - visibleFraction * 0.12;
+        CGFloat faceBottom = MIN(1.0, _faceBottomUIKit + faceHeight * 0.12);
+        if (desiredCropY < 0.0) desiredCropY = 0.0;
+        if (faceBottom - desiredCropY > visibleFraction) {
+            desiredCropY = MAX(0.0, headTop - 0.02);
+        }
+        cropY = MIN(maxCropY, MAX(0.0, desiredCropY));
+    }
+
+    _picture.contentMode = UIViewContentModeScaleToFill;
+    _picture.layer.contentsRect = CGRectMake(0, cropY, 1.0, visibleFraction);
+}
+
+- (void)sgr_focusFacesInImage:(UIImage *)image {
+    if (!image || !image.CGImage) return;
+    _hasFaceCrop = NO;
+    _analyzedImage = image;
+    [self sgr_applyFaceCrop];
 
     CGImageRef cgImg = image.CGImage;
     __weak SGRPlaylistHero *weakSelf = self;
@@ -193,32 +226,33 @@ static UIView *firstOfClass(UIView *root, Class wanted) {
         NSArray<VNFaceObservation *> *faces = req.results;
         if (faces.count == 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                weakSelf.picture.layer.contentsRect = CGRectMake(0, 0, 1, 1);
+                SGRPlaylistHero *hero = weakSelf;
+                if (!hero || hero.picture.image != image) return;
+                hero->_hasFaceCrop = NO;
+                hero->_analyzedImage = image;
+                [hero sgr_applyFaceCrop];
             });
             return;
         }
 
         CGFloat highestFaceTopUIKit = 1.0;
+        CGFloat lowestFaceBottomUIKit = 0.0;
         for (VNFaceObservation *face in faces) {
             CGRect b = face.boundingBox;
             CGFloat faceTopUIKit = 1.0 - (b.origin.y + b.size.height);
-            CGFloat headTopUIKit = MAX(0.0, faceTopUIKit - b.size.height * 0.45);
-            if (headTopUIKit < highestFaceTopUIKit) {
-                highestFaceTopUIKit = headTopUIKit;
-            }
+            CGFloat faceBottomUIKit = 1.0 - b.origin.y;
+            if (faceTopUIKit < highestFaceTopUIKit) highestFaceTopUIKit = faceTopUIKit;
+            if (faceBottomUIKit > lowestFaceBottomUIKit) lowestFaceBottomUIKit = faceBottomUIKit;
         }
 
-        CGFloat defaultTop = (1.0 - visibleFraction) * 0.5;
-        CGFloat targetTop = defaultTop;
-        if (highestFaceTopUIKit < defaultTop) {
-            targetTop = MAX(0.0, highestFaceTopUIKit - 0.03);
-        }
-
-        CGFloat offsetY = targetTop - defaultTop;
         dispatch_async(dispatch_get_main_queue(), ^{
             SGRPlaylistHero *hero = weakSelf;
             if (!hero || hero.picture.image != image) return;
-            hero.picture.layer.contentsRect = CGRectMake(0, offsetY, 1, 1);
+            hero->_hasFaceCrop = YES;
+            hero->_faceTopUIKit = highestFaceTopUIKit;
+            hero->_faceBottomUIKit = lowestFaceBottomUIKit;
+            hero->_analyzedImage = image;
+            [hero sgr_applyFaceCrop];
         });
     });
 }
@@ -267,7 +301,7 @@ static UIImageView *coverImageIn(UIView *cover) {
 // The hero sits in the plane Spotify's color wash is drawn on, which slides away as the header collapses, so
 // Core Animation carries it and its frame is only measured at rest: reading the header per frame flickers.
 // Pulled down past the top the plane grows and the hero stretches with it, bottom kept in place.
-static void applyHero(UIView *layout, UIView *cover, UIView *plane, UIView *block, CGFloat reach, CGFloat stretch) {
+static void applyHero(UIView *layout, UIView *headerRoot, UIView *cover, UIView *plane, UIView *block, CGFloat reach, CGFloat stretch) {
     if (!plane || !block) return;
     SGRPlaylistHero *hero = objc_getAssociatedObject(plane, &kHeroKey);
     if (!hero) {
@@ -289,9 +323,15 @@ static void applyHero(UIView *layout, UIView *cover, UIView *plane, UIView *bloc
     // On past the block's top by `reach`, so the title sits on the bottom of the dissolve the way the Music app
     // sets it on the picture. `reach` comes from the block at rest (applyHeader).
     CGFloat bottom = MAX(kMinHero, round(height + reach)) + stretch;
-    // Flexible height as well, for a plane resized after this pass in the same frame.
-    hero.autoresizingMask = UIViewAutoresizingFlexibleHeight;
-    CGRect frame = CGRectMake(0, 0, plane.bounds.size.width, bottom);
+    UIView *pageView = SGRPlaylistPageOf(layout);
+    CGFloat fullWidth = MAX(plane.bounds.size.width, MAX(headerRoot.bounds.size.width, pageView.bounds.size.width));
+    UIView *refView = (headerRoot && headerRoot.bounds.size.width >= fullWidth - 1.0) ? headerRoot : (pageView ?: plane);
+    CGFloat heroX = (refView && refView != plane) ? -[plane convertPoint:CGPointZero toView:refView].x : 0.0;
+    if (plane.clipsToBounds) plane.clipsToBounds = NO;
+    if (plane.superview && plane.superview.clipsToBounds) plane.superview.clipsToBounds = NO;
+    // Flexible width & height so the full-bleed iPad hero never clips or pins to the left column.
+    hero.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    CGRect frame = CGRectMake(round(heroX), 0, round(fullWidth), bottom);
     if (!CGRectEqualToRect(hero.frame, frame)) hero.frame = frame;
 
     [hero followCover:coverImageIn(cover)];
@@ -448,7 +488,14 @@ static void showPlaylist(SGRHeaderInfo *info, UIView *block, UIView *root, id mo
             [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
         }
     } onVideo:^{
-        [SGMVPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
+        NSString *plKey = [SGPlaylistTrackReader playlistKeyForTitle:plTitle];
+        BOOL active = [[SGMVManager sharedManager] togglePlaylistVideoFilter:plKey];
+        if (active) {
+            SGPlaylistSnapshot *snap = [SGPlaylistTrackReader snapshotFromPageView:weakPage playlistTitle:plTitle];
+            for (SGMixTrack *t in snap.tracks) {
+                [[SGMVManager sharedManager] checkMVAvailabilityForTrack:t.title artist:t.artist completion:nil];
+            }
+        }
     } onEdit:^{
         [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
     } onSort:^{
@@ -660,7 +707,7 @@ static void applyHeader(UIView *layout) {
         objc_setAssociatedObject(block, &kBlockHeightKey, @(rest), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat reach = rest - SGRHeaderInfoBottom - [info contentHeightForWidth:info.bounds.size.width] + SGRHeaderInfoTitleRise;
-    if (cover) applyHero(layout, cover, plane, block, reach, stretch);
+    if (cover) applyHero(layout, headerRoot, cover, plane, block, reach, stretch);
     // Liked Songs has no cover at all, so there is nothing for its page to wait for once it has its title.
     else if (info.window && modelString(viewModelOf(headerVC), @"playlistName")) SGRPlaylistShowPage(layout);
 }

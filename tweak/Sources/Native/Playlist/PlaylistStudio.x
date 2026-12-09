@@ -64,33 +64,48 @@ static NSString *nativePlaylistTitleOf(UIViewController *headerVC) {
 @property (nonatomic, weak) UIView *page;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, weak) SGMixActionButton *mixButton;
+@property (nonatomic, weak) SGMixActionButton *videoButton;
 - (void)didTapMix;
 - (void)didTapVideo;
+- (void)didLongPressVideo:(UILongPressGestureRecognizer *)lp;
 - (void)didTapEdit;
 @end
 
 @implementation SGNativePlaylistButtonTarget {
     id _observer;
+    id _videoObserver;
 }
 
 - (instancetype)init {
     if (self = [super init]) {
         __weak typeof(self) weakSelf = self;
-        _observer = [[NSNotificationCenter defaultCenter] addObserverForName:SGMixPlaylistStateDidChangeNotification
-                                                                      object:nil
-                                                                       queue:[NSOperationQueue mainQueue]
-                                                                  usingBlock:^(NSNotification *n) {
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        _observer = [nc addObserverForName:SGMixPlaylistStateDidChangeNotification
+                                    object:nil
+                                     queue:[NSOperationQueue mainQueue]
+                                usingBlock:^(NSNotification *n) {
             typeof(self) s = weakSelf;
             if (!s || !s.mixButton) return;
             NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:s.title];
             s.mixButton.glowActive = [[SGMixStore sharedStore] isPlaylistMixEnabled:key];
+        }];
+        _videoObserver = [nc addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
+                                         object:nil
+                                          queue:[NSOperationQueue mainQueue]
+                                     usingBlock:^(NSNotification *n) {
+            typeof(self) s = weakSelf;
+            if (!s || !s.videoButton) return;
+            NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:s.title];
+            s.videoButton.glowActive = [[SGMVManager sharedManager] isPlaylistVideoFilterEnabled:key];
         }];
     }
     return self;
 }
 
 - (void)dealloc {
-    if (_observer) [[NSNotificationCenter defaultCenter] removeObserver:_observer];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (_observer) [nc removeObserver:_observer];
+    if (_videoObserver) [nc removeObserver:_videoObserver];
 }
 
 - (void)didTapMix {
@@ -109,6 +124,20 @@ static NSString *nativePlaylistTitleOf(UIViewController *headerVC) {
 
 - (void)didTapVideo {
     SGPlayFeedback(SGFeedbackToggle);
+    NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:self.title];
+    BOOL active = [[SGMVManager sharedManager] togglePlaylistVideoFilter:key];
+    self.videoButton.glowActive = active;
+    if (active) {
+        SGPlaylistSnapshot *snap = [SGPlaylistTrackReader snapshotFromPageView:self.page playlistTitle:self.title];
+        for (SGMixTrack *t in snap.tracks) {
+            [[SGMVManager sharedManager] checkMVAvailabilityForTrack:t.title artist:t.artist completion:nil];
+        }
+    }
+}
+
+- (void)didLongPressVideo:(UILongPressGestureRecognizer *)lp {
+    if (lp.state != UIGestureRecognizerStateBegan) return;
+    SGPlayFeedback(SGFeedbackGrab);
     [SGMVPlaylistSheet presentFromPageView:self.page playlistTitle:self.title];
 }
 
@@ -184,8 +213,13 @@ static void installNativePlaylistStudioPills(UIStackView *row, UIViewController 
             videoBtn = makeCompactNativePill(@"Video", @"play.tv", isPad, narrowPhone);
             videoBtn.accessibilityIdentifier = @"Vitrine.VideoButton";
             [videoBtn addTarget:target action:@selector(didTapVideo) forControlEvents:UIControlEventTouchUpInside];
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:target action:@selector(didLongPressVideo:)];
+            lp.minimumPressDuration = 0.45;
+            [videoBtn addGestureRecognizer:lp];
             objc_setAssociatedObject(row, &kNativeVideoBtnKey, videoBtn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        target.videoButton = videoBtn;
+        videoBtn.glowActive = [[SGMVManager sharedManager] isPlaylistVideoFilterEnabled:plKey];
         if (videoBtn.superview != row) {
             [row insertArrangedSubview:videoBtn atIndex:MIN(nextIdx, row.arrangedSubviews.count)];
         }

@@ -85,20 +85,20 @@ void SGAutoMixApply(BOOL on) {
 // The saved array is there exactly while the switch has taken effect, so a mismatch is a switch flipped before
 // Spotify's settings were read. Reapplying an applied switch would undo a change made since in Settings > Playback.
 void SGAutoMixReconcile(void) {
-    BOOL on = SGFlag(SGKeyAutoMix, NO);
+    BOOL on = SGFlag(SGKeyAutoMix, YES);
     if (on != ([NSUserDefaults.standardUserDefaults arrayForKey:SGKeyAutoMixSaved].count == 3)) SGAutoMixApply(on);
 }
 
 SGAutoMixStyle SGAutoMixCurrentStyle(void) {
     SGTransitionSettings s;
-    if (SGFlag(SGKeyAutoMix, NO) && SGTransitionSettingsRead(&s)) return s.automix ? SGAutoMixBeatMatched : SGAutoMixCrossfade;
+    if (SGFlag(SGKeyAutoMix, YES) && SGTransitionSettingsRead(&s)) return s.automix ? SGAutoMixBeatMatched : SGAutoMixCrossfade;
     return SGInt(SGKeyAutoMixStyle, SGAutoMixBeatMatched);
 }
 
 void SGAutoMixSetStyle(SGAutoMixStyle style) {
     SGSetInt(SGKeyAutoMixStyle, style);
     SGTransitionSettings s;
-    if (SGFlag(SGKeyAutoMix, NO) && SGTransitionSettingsRead(&s)) applyStyle(style, s.milliseconds);
+    if (SGFlag(SGKeyAutoMix, YES) && SGTransitionSettingsRead(&s)) applyStyle(style, s.milliseconds);
 }
 
 void SGAutoMixSetSeconds(NSInteger seconds) {
@@ -108,7 +108,7 @@ void SGAutoMixSetSeconds(NSInteger seconds) {
         return;
     }
     s.milliseconds = seconds * 1000;
-    if (SGFlag(SGKeyAutoMix, NO)) s.crossfade = YES;
+    if (SGFlag(SGKeyAutoMix, YES)) s.crossfade = YES;
     SGTransitionSettingsWrite(s);
 }
 
@@ -119,7 +119,7 @@ BOOL SGAutoMixAccountAllows(void) {
 }
 
 NSString *SGAutoMixSummary(void) {
-    return SGFlag(SGKeyAutoMix, NO) ? @"On" : @"Off";
+    return SGFlag(SGKeyAutoMix, YES) ? @"On" : @"Off";
 }
 
 #pragma mark - the probe
@@ -164,7 +164,7 @@ static NSUInteger metadataCount(id track) {
 }
 
 - (void)playerStateDidReport:(SPTPlayerState *)state {
-    if (!SGFlag(SGKeyAutoMix, NO)) return;
+    if (!SGFlag(SGKeyAutoMix, YES)) return;
     NSString *uri = SGURIString(state.track.URI);
     id next = state.future.firstObject;
     // Counted rather than formatted, since this runs on every report; a new count is metadata that came after its track.
@@ -222,7 +222,7 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
             @"automix" : @(s.automix), @"crossfade" : @(s.crossfade), @"ms" : @(s.milliseconds),
             @"type" : [sg_productState stringForKey:@"type"] ?: @"unknown",
             @"catalogue" : [sg_productState stringForKey:@"catalogue"] ?: @"unknown",
-            @"switch" : @(SGFlag(SGKeyAutoMix, NO)), @"style" : @(SGAutoMixCurrentStyle()),
+            @"switch" : @(SGFlag(SGKeyAutoMix, YES)), @"style" : @(SGAutoMixCurrentStyle()),
             @"saved" : [NSUserDefaults.standardUserDefaults arrayForKey:SGKeyAutoMixSaved] ?: @[],
             @"allows" : @(SGAutoMixAccountAllows()),
             // Every metadata key of the playing track and the next, to look for what a transition carries.
@@ -235,10 +235,166 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
 }
 #endif
 
+#pragma mark - Progress Bar Advance Mix Zone Indicator
+
+@interface SGMixSliderZoneOverlay : UIView
+- (instancetype)initWithSlider:(UISlider *)slider;
+- (void)refreshZone;
+@end
+
+@implementation SGMixSliderZoneOverlay {
+    __weak UISlider *_slider;
+    UIView *_zoneBar;
+    CAGradientLayer *_zoneGrad;
+    UIView *_startDot;
+    UIView *_badge;
+    UILabel *_badgeLabel;
+    id _notifToken;
+}
+
+- (instancetype)initWithSlider:(UISlider *)slider {
+    if (!(self = [super initWithFrame:slider.bounds])) return nil;
+    _slider = slider;
+    self.userInteractionEnabled = NO;
+    self.clipsToBounds = NO;
+    self.backgroundColor = UIColor.clearColor;
+
+    _zoneBar = [UIView new];
+    _zoneBar.layer.cornerRadius = 2.0;
+    _zoneBar.layer.masksToBounds = YES;
+    _zoneBar.userInteractionEnabled = NO;
+    _zoneGrad = [CAGradientLayer layer];
+    _zoneGrad.colors = @[
+        (id)[UIColor colorWithRed:1.0 green:0.84 blue:0.40 alpha:0.95].CGColor,
+        (id)[UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:0.98].CGColor,
+    ];
+    _zoneGrad.startPoint = CGPointMake(0, 0.5);
+    _zoneGrad.endPoint = CGPointMake(1, 0.5);
+    [_zoneBar.layer addSublayer:_zoneGrad];
+    [self addSubview:_zoneBar];
+
+    _startDot = [UIView new];
+    _startDot.backgroundColor = UIColor.whiteColor;
+    _startDot.layer.cornerRadius = 3.5;
+    _startDot.layer.shadowColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0].CGColor;
+    _startDot.layer.shadowOpacity = 0.9;
+    _startDot.layer.shadowRadius = 4.0;
+    _startDot.layer.shadowOffset = CGSizeZero;
+    _startDot.userInteractionEnabled = NO;
+    [self addSubview:_startDot];
+
+    _badge = [UIView new];
+    _badge.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.82];
+    _badge.layer.cornerRadius = 7.0;
+    _badge.layer.borderWidth = 0.8;
+    _badge.layer.borderColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:0.65].CGColor;
+    _badge.userInteractionEnabled = NO;
+    [self addSubview:_badge];
+
+    _badgeLabel = [UILabel new];
+    _badgeLabel.font = [UIFont systemFontOfSize:8.5 weight:UIFontWeightBold];
+    _badgeLabel.textColor = [UIColor colorWithRed:0.75 green:1.0 blue:0.82 alpha:1.0];
+    _badgeLabel.textAlignment = NSTextAlignmentCenter;
+    [_badge addSubview:_badgeLabel];
+
+    __weak typeof(self) weakSelf = self;
+    _notifToken = [[NSNotificationCenter defaultCenter] addObserverForName:SGAutoMixProgressBarDidUpdateNotification
+                                                                    object:nil
+                                                                     queue:NSOperationQueue.mainQueue
+                                                                usingBlock:^(NSNotification *note) {
+        [weakSelf refreshZone];
+    }];
+    return self;
+}
+
+- (void)dealloc {
+    if (_notifToken) [[NSNotificationCenter defaultCenter] removeObserver:_notifToken];
+}
+
+- (void)refreshZone {
+    UISlider *slider = _slider;
+    if (!slider) return;
+    SGAutoMixDSP *dsp = [SGAutoMixDSP sharedDSP];
+    if (!SGFlag(SGKeyAutoMixStudio, YES) || !dsp.mixWindowAvailable || slider.bounds.size.width < 100.0) {
+        self.hidden = YES;
+        return;
+    }
+
+    self.hidden = NO;
+    self.frame = slider.bounds;
+    slider.clipsToBounds = NO;
+
+    CGRect trackRect = [slider trackRectForBounds:slider.bounds];
+    if (CGRectIsEmpty(trackRect) || trackRect.size.width < 60.0) {
+        trackRect = CGRectMake(0, CGRectGetMidY(slider.bounds) - 2.0, slider.bounds.size.width, 4.0);
+    }
+
+    double frac = MAX(0.50, MIN(0.96, dsp.mixStartFraction));
+    CGFloat startX = CGRectGetMinX(trackRect) + CGRectGetWidth(trackRect) * (CGFloat)frac;
+    CGFloat endX = CGRectGetMaxX(trackRect);
+    CGFloat midY = CGRectGetMidY(trackRect);
+
+    _zoneBar.frame = CGRectMake(startX, midY - 2.0, MAX(6.0, endX - startX), 4.0);
+    _zoneGrad.frame = _zoneBar.bounds;
+    _startDot.frame = CGRectMake(startX - 3.5, midY - 3.5, 7.0, 7.0);
+
+    NSInteger phase = dsp.mixZonePhase;
+    if (phase == 2) {
+        _badgeLabel.text = @"MIXING";
+        _badgeLabel.textColor = [UIColor colorWithRed:0.12 green:0.95 blue:0.46 alpha:1.0];
+        _badge.layer.borderColor = [UIColor colorWithRed:0.12 green:0.95 blue:0.46 alpha:0.95].CGColor;
+        _zoneBar.alpha = 1.0;
+        _badge.alpha = 1.0;
+    } else if (phase == 1) {
+        int sec = MAX(1, (int)ceil(dsp.remainingToMix));
+        _badgeLabel.text = [NSString stringWithFormat:@"MIX %ds", sec];
+        _badgeLabel.textColor = [UIColor colorWithRed:1.0 green:0.90 blue:0.50 alpha:1.0];
+        _badge.layer.borderColor = [UIColor colorWithRed:1.0 green:0.84 blue:0.40 alpha:0.90].CGColor;
+        _zoneBar.alpha = 0.96;
+        _badge.alpha = 1.0;
+    } else {
+        _badgeLabel.text = @"MIX";
+        _badgeLabel.textColor = [UIColor colorWithWhite:0.92 alpha:0.92];
+        _badge.layer.borderColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:0.55].CGColor;
+        _zoneBar.alpha = 0.78;
+        _badge.alpha = 0.85;
+    }
+
+    CGSize txtSz = [_badgeLabel sizeThatFits:CGSizeMake(120, 14)];
+    CGFloat badgeW = ceil(txtSz.width) + 10.0;
+    CGFloat badgeH = 14.0;
+    CGFloat badgeX = round(startX - badgeW * 0.5);
+    badgeX = MAX(CGRectGetMinX(trackRect), MIN(CGRectGetMaxX(trackRect) - badgeW, badgeX));
+    CGFloat badgeY = round(midY - badgeH - 7.0);
+    _badge.frame = CGRectMake(badgeX, badgeY, badgeW, badgeH);
+    _badgeLabel.frame = _badge.bounds;
+}
+
+@end
+
+static char kMixZoneOverlayKey;
+
+%hook _TtCO17NowPlaying_ECMKit11ProgressBar6Slider
+- (void)layoutSubviews {
+    %orig;
+    UISlider *slider = (UISlider *)self;
+    if (slider.bounds.size.width < 100.0) return;
+    SGMixSliderZoneOverlay *zone = objc_getAssociatedObject(slider, &kMixZoneOverlayKey);
+    if (!zone) {
+        zone = [[SGMixSliderZoneOverlay alloc] initWithSlider:slider];
+        [slider addSubview:zone];
+        objc_setAssociatedObject(slider, &kMixZoneOverlayKey, zone, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (zone.superview != slider) [slider addSubview:zone];
+    [slider bringSubviewToFront:zone];
+    [zone refreshZone];
+}
+%end
+
 %ctor {
     %init;
-    SGRequireClasses(@[@"SPTCoreProductState"]);
-    if (SGFlag(SGKeyAutoMix, NO)) startProbe();
+    SGRequireClasses(@[@"SPTCoreProductState", @"_TtCO17NowPlaying_ECMKit11ProgressBar6Slider"]);
+    if (SGFlag(SGKeyAutoMix, YES)) startProbe();
     dispatch_async(dispatch_get_main_queue(), ^{
         [[SGAutoMixDSP sharedDSP] startLiveMonitoring];
     });

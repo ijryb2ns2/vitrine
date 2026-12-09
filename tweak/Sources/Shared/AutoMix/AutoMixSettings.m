@@ -9,7 +9,7 @@
 static const double kShortest = 1, kLongest = 12;
 
 UIViewController *SGAutoMixSettingsPage(void) {
-    SGModRow *toggle = SGOptionRow(@"AutoMix (Spotify Native)", nil, SGKeyAutoMix);
+    SGModRow *toggle = SGSwitchRow(@"AutoMix (Spotify Native)", nil, SGKeyAutoMix);
     toggle.changed = ^(BOOL on) { SGAutoMixApply(on); };
 
     NSArray<NSString *> *styles = @[@"Beat-matched", @"Crossfade"];

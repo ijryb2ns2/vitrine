@@ -1,4 +1,5 @@
 #import "SGAutoMixDSP.h"
+#import "AutoMix.h"
 #import "Core/SGCore.h"
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SpeedPitch.h"
@@ -7,6 +8,8 @@
 #import <math.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
+
+NSNotificationName const SGAutoMixProgressBarDidUpdateNotification = @"SGAutoMixProgressBarDidUpdateNotification";
 
 #pragma mark - Pure-C Lock-Free Biquad + Delay DSP Engine
 
@@ -193,10 +196,19 @@ static void SGBakeRecipe(SGMixRecipe *recipe, SGMixBakedAutomation *out) {
 
 static SGMixBakedAutomation sg_liveBaked;
 static SGMixDeckDSP sg_liveDeck;
+static SGMixDeckDSP sg_liveInDeck;
+static float sg_inScratchL[4096];
+static float sg_inScratchR[4096];
 static atomic_bool sg_liveActive = false;
 static atomic_bool sg_liveOutgoing = true;
+static atomic_bool sg_liveBlendInPCM = false;
 static _Atomic(uint64_t) sg_liveFramesDone = 0;
 static _Atomic(uint64_t) sg_liveTotalFrames = 1;
+static _Atomic(const float *) sg_liveInL = NULL;
+static _Atomic(const float *) sg_liveInR = NULL;
+static _Atomic(uint32_t) sg_liveInCount = 0;
+static double sg_liveInRate = 44100.0;
+static double sg_liveInCursor = 0.0;
 
 static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 frames, float * const *lanes) {
     if (!atomic_load_explicit(&sg_liveActive, memory_order_relaxed) || channels == 0 || frames == 0) return;
@@ -213,12 +225,56 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     float *left = lanes[0];
     float *right = channels > 1 ? lanes[1] : NULL;
     SGProcessDeckStereo(&sg_liveDeck, sampleRate, frames, left, right, vol, eq, flt, sg_liveBaked.filterIsLowPass, fx);
+
+    if (outgoing && atomic_load_explicit(&sg_liveBlendInPCM, memory_order_acquire)) {
+        const float *inL = atomic_load_explicit(&sg_liveInL, memory_order_relaxed);
+        const float *inR = atomic_load_explicit(&sg_liveInR, memory_order_relaxed);
+        uint32_t inCount = atomic_load_explicit(&sg_liveInCount, memory_order_relaxed);
+        if (inL && inCount > 0) {
+            float vIn = SGLookupCurve(sg_liveBaked.volIn, t);
+            float eIn = SGLookupCurve(sg_liveBaked.eqIn,  t);
+            float fIn = SGLookupCurve(sg_liveBaked.fltIn, t);
+            float xIn = SGLookupCurve(sg_liveBaked.fxIn,  t);
+            double step = (sampleRate > 0 && sg_liveInRate > 0) ? (sg_liveInRate / sampleRate) : 1.0;
+
+            UInt32 offset = 0;
+            while (offset < frames) {
+                UInt32 chunk = (frames - offset) > 4096u ? 4096u : (frames - offset);
+                for (UInt32 i = 0; i < chunk; i++) {
+                    uint32_t idx0 = (uint32_t)sg_liveInCursor;
+                    if (idx0 >= inCount) {
+                        sg_inScratchL[i] = 0.0f;
+                        sg_inScratchR[i] = 0.0f;
+                    } else {
+                        uint32_t idx1 = (idx0 + 1 < inCount) ? (idx0 + 1) : idx0;
+                        float frac = (float)(sg_liveInCursor - floor(sg_liveInCursor));
+                        sg_inScratchL[i] = inL[idx0] * (1.0f - frac) + inL[idx1] * frac;
+                        sg_inScratchR[i] = inR ? (inR[idx0] * (1.0f - frac) + inR[idx1] * frac) : sg_inScratchL[i];
+                        sg_liveInCursor += step;
+                    }
+                }
+                SGProcessDeckStereo(&sg_liveInDeck, sampleRate, chunk, sg_inScratchL, sg_inScratchR,
+                                    vIn, eIn, fIn, sg_liveBaked.filterIsLowPass, xIn);
+                for (UInt32 i = 0; i < chunk; i++) {
+                    left[offset + i] = fmaxf(-1.0f, fminf(1.0f, left[offset + i] + sg_inScratchL[i]));
+                    if (right) right[offset + i] = fmaxf(-1.0f, fminf(1.0f, right[offset + i] + sg_inScratchR[i]));
+                }
+                offset += chunk;
+            }
+        }
+    }
 }
 
 #pragma mark - SGAutoMixDSP Implementation
 
 @interface SGAutoMixDSP () <SGPlayerStateObserver>
 @property (nonatomic, assign, readwrite) BOOL isPreviewPlaying;
+@property (nonatomic, assign, readwrite) BOOL mixWindowAvailable;
+@property (nonatomic, assign, readwrite) double mixStartFraction;
+@property (nonatomic, assign, readwrite) NSTimeInterval activeTransitionDuration;
+@property (nonatomic, assign, readwrite) NSTimeInterval remainingToMix;
+@property (nonatomic, assign, readwrite) NSInteger mixZonePhase;
+
 @property (nonatomic, strong, nullable) AVAudioEngine *previewEngine;
 @property (nonatomic, strong, nullable) AVAudioSourceNode *previewNode;
 @property (nonatomic, strong, nullable) NSTimer *previewProgressTimer;
@@ -227,6 +283,14 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
 @property (nonatomic, copy, nullable) NSString *nextLiveTrackURI;
 @property (nonatomic, strong, nullable) SGMixRecipe *activeLiveRecipe;
 @property (nonatomic, assign) NSTimeInterval activeLiveDuration;
+@property (nonatomic, strong, nullable) SGMixTrack *activeCurModel;
+@property (nonatomic, strong, nullable) SGMixTrack *activeNextModel;
+@property (nonatomic, strong, nullable) SGMixPCMBuffer *preloadedInPCM;
+@property (nonatomic, copy, nullable) NSString *preloadedForURI;
+@property (nonatomic, assign) BOOL preloadInFlight;
+@property (nonatomic, assign) BOOL sentPreparePhase;
+@property (nonatomic, assign) BOOL sentStartPhase;
+@property (nonatomic, assign) double lastEvaluatedRem;
 @property (nonatomic, assign) BOOL liveMonitoringStarted;
 @end
 
@@ -426,7 +490,7 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     SGAddPlayerStateObserver(self);
 
     __weak typeof(self) weakSelf = self;
-    self.liveMonitorTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+    self.liveMonitorTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(NSTimer *timer) {
         [weakSelf evaluateLiveTransitionTick];
     }];
 }
@@ -440,120 +504,291 @@ static SPTPlayerTrack * _Nullable SGNextFutureTrack(SPTPlayerState *state) {
     return nil;
 }
 
+static SGMixTrack *SGMixTrackModelFromSPT(SPTPlayerTrack *pt, NSString *uri, double durHint) {
+    SGMixTrack *cached = [[SGMixStore sharedStore] cachedTrackForID:uri]
+        ?: [[SGMixStore sharedStore] cachedTrackForTitle:pt.trackTitle ?: @"" artist:pt.artistName ?: @""];
+    if (cached) {
+        if (durHint > 10.0) cached.duration = durHint;
+        return cached;
+    }
+    SGMixTrack *m = [SGMixTrack new];
+    m.trackID = uri;
+    m.title = pt.trackTitle ?: @"Unknown";
+    m.artist = pt.artistName ?: @"";
+    m.duration = durHint > 10.0 ? durHint : 200.0;
+    return m;
+}
+
+- (void)syncSpotifyNativeCrossfadeWithDuration:(NSTimeInterval)transDur {
+    if (!SGFlag(SGKeyAutoMix, YES)) return;
+    SGTransitionSettings cur;
+    if (!SGTransitionSettingsRead(&cur)) return;
+    NSInteger wantMs = MAX(2000, MIN(12000, (NSInteger)llround(transDur * 1000.0)));
+    BOOL wantAutomix = (SGAutoMixCurrentStyle() == SGAutoMixBeatMatched);
+    if (!cur.crossfade || cur.automix != wantAutomix || labs(cur.milliseconds - wantMs) > 1000) {
+        SGTransitionSettings next = { wantAutomix, YES, wantMs };
+        SGTransitionSettingsWrite(next);
+    }
+}
+
+- (void)refreshActiveRecipeFromModels {
+    if (self.activeCurModel && self.activeNextModel) {
+        self.activeLiveRecipe = [[SGMixStore sharedStore] recipeFromTrack:self.activeCurModel toTrack:self.activeNextModel];
+        self.activeLiveDuration = [self.activeLiveRecipe transitionDurationForOutBPM:self.activeCurModel.bpm inBPM:self.activeNextModel.bpm];
+    } else {
+        SGMixTrack *a = self.activeCurModel ?: [SGMixTrack new];
+        SGMixTrack *b = self.activeNextModel ?: [SGMixTrack new];
+        self.activeLiveRecipe = [SGMixRecipe defaultRecipeFrom:a to:b];
+        self.activeLiveDuration = 8.0;
+    }
+    [self syncSpotifyNativeCrossfadeWithDuration:self.activeLiveDuration];
+}
+
+- (void)preloadIncomingAudioIfNeededForTrack:(SGMixTrack *)nextTrack uri:(NSString *)nextURI duration:(NSTimeInterval)transDur {
+    if (!nextTrack || !nextURI.length) return;
+    if ([self.preloadedForURI isEqualToString:nextURI] && self.preloadedInPCM) return;
+    if (self.preloadInFlight) return;
+    self.preloadInFlight = YES;
+
+    __weak typeof(self) weakSelf = self;
+    NSTimeInterval clipDur = MAX(8.0, transDur + 4.0);
+    [[SGAutoMixAnalyzer sharedAnalyzer] loadPreviewPCMForTrack:nextTrack startTime:0.0 duration:clipDur completion:^(SGMixPCMBuffer * _Nullable buf) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) s = weakSelf;
+            if (!s) return;
+            s.preloadInFlight = NO;
+            if (buf && buf.frameCount > 0 && [s.nextLiveTrackURI isEqualToString:nextURI]) {
+                s.preloadedInPCM = buf;
+                s.preloadedForURI = nextURI;
+            }
+        });
+    }];
+}
+
 - (void)playerStateDidChange:(SPTPlayerState *)state {
     if (!SGFlag(SGKeyAutoMixStudio, YES)) {
         [self clearLiveDSP];
+        self.mixWindowAvailable = NO;
+        [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixProgressBarDidUpdateNotification object:self];
         return;
     }
+
     NSString *curURI = SGURIString(state.track.URI) ?: state.track.trackTitle ?: @"";
-    if (!curURI.length || [curURI isEqualToString:self.activeLiveTrackURI]) return;
+    if (!curURI.length) return;
+
+    SPTPlayerTrack *nextTrack = SGNextFutureTrack(state);
+    NSString *nextURI = nextTrack ? (SGURIString(nextTrack.URI) ?: nextTrack.trackTitle ?: @"") : @"";
+
+    if ([curURI isEqualToString:self.activeLiveTrackURI]) {
+        if (nextURI.length && ![nextURI isEqualToString:self.nextLiveTrackURI]) {
+            self.nextLiveTrackURI = nextURI;
+            self.activeNextModel = SGMixTrackModelFromSPT(nextTrack, nextURI, 200.0);
+            [self refreshActiveRecipeFromModels];
+            [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTrack:self.activeNextModel completion:^(SGMixTrack *analyzed) {
+                if ([self.nextLiveTrackURI isEqualToString:nextURI]) {
+                    self.activeNextModel = analyzed;
+                    [self refreshActiveRecipeFromModels];
+                }
+            }];
+            [self evaluateLiveTransitionTick];
+        }
+        return;
+    }
 
     BOOL wasTransitioningOut = (self.activeLiveTrackURI.length > 0 && [curURI isEqualToString:self.nextLiveTrackURI]);
     self.activeLiveTrackURI = curURI;
-
-    SPTPlayerTrack *nextTrack = SGNextFutureTrack(state);
-    NSString *nextURI = SGURIString(nextTrack.URI) ?: nextTrack.trackTitle ?: @"";
     self.nextLiveTrackURI = nextURI;
+    self.sentPreparePhase = NO;
+    self.sentStartPhase = NO;
+    self.lastEvaluatedRem = 999.0;
 
-    SGMixTrack *curModel = [[SGMixStore sharedStore] cachedTrackForID:curURI]
-        ?: [[SGMixStore sharedStore] cachedTrackForTitle:state.track.trackTitle artist:state.track.artistName];
-    SGMixTrack *nextModel = nil;
-    if (nextTrack) {
-        nextModel = [[SGMixStore sharedStore] cachedTrackForID:nextURI]
-            ?: [[SGMixStore sharedStore] cachedTrackForTitle:nextTrack.trackTitle artist:nextTrack.artistName];
+    // Immediately stop any preloaded PCM overlay so Spotify's newly-started track never doubles!
+    atomic_store_explicit(&sg_liveBlendInPCM, false, memory_order_release);
+
+    self.activeCurModel = state.track ? SGMixTrackModelFromSPT(state.track, curURI, state.duration) : nil;
+    self.activeNextModel = nextTrack ? SGMixTrackModelFromSPT(nextTrack, nextURI, 200.0) : nil;
+    [self refreshActiveRecipeFromModels];
+
+    if (self.activeCurModel && !self.activeCurModel.analyzed) {
+        __weak typeof(self) weakSelf = self;
+        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTrack:self.activeCurModel completion:^(SGMixTrack *analyzed) {
+            typeof(self) s = weakSelf;
+            if (s && [s.activeLiveTrackURI isEqualToString:curURI]) {
+                s.activeCurModel = analyzed;
+                [s refreshActiveRecipeFromModels];
+            }
+        }];
     }
-    if (curModel && nextModel) {
-        self.activeLiveRecipe = [[SGMixStore sharedStore] recipeFromTrack:curModel toTrack:nextModel];
-        self.activeLiveDuration = [self.activeLiveRecipe transitionDurationForOutBPM:curModel.bpm inBPM:nextModel.bpm];
-    } else {
-        self.activeLiveRecipe = nil;
-        self.activeLiveDuration = 6.0;
+    if (self.activeNextModel && !self.activeNextModel.analyzed) {
+        __weak typeof(self) weakSelf = self;
+        [[SGAutoMixAnalyzer sharedAnalyzer] analyzeTrack:self.activeNextModel completion:^(SGMixTrack *analyzed) {
+            typeof(self) s = weakSelf;
+            if (s && [s.nextLiveTrackURI isEqualToString:nextURI]) {
+                s.activeNextModel = analyzed;
+                [s refreshActiveRecipeFromModels];
+            }
+        }];
     }
 
-    if (wasTransitioningOut && atomic_load(&sg_liveActive)) {
-        // Incoming track just started: smoothly bring incoming EQ/Filter/Volume in!
+    if (wasTransitioningOut && (atomic_load(&sg_liveActive) || SGFlag(SGKeyAutoMixDualCover, YES))) {
+        if (!atomic_load(&sg_liveActive)) {
+            SGBakeRecipe(self.activeLiveRecipe, &sg_liveBaked);
+            SGDeckDSPReset(&sg_liveDeck, 44100.0);
+            atomic_store_explicit(&sg_liveTotalFrames, (uint64_t)(MAX(2.5, MIN(5.0, self.activeLiveDuration)) * 44100.0), memory_order_relaxed);
+            atomic_store_explicit(&sg_liveActive, true, memory_order_release);
+            SGPlayerSetMixProcessor(&SGLiveMixRenderCallback);
+        }
         atomic_store_explicit(&sg_liveOutgoing, false, memory_order_release);
         atomic_store_explicit(&sg_liveFramesDone, 0, memory_order_relaxed);
+
+        if (SGFlag(SGKeyAutoMixDualCover, YES)) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
+                                                                object:self
+                                                              userInfo:@{
+                @"active": @YES,
+                @"phase": @"incoming",
+                @"duration": @(self.activeLiveDuration ?: 6.0),
+                @"incomingTitle": state.track.trackTitle ?: @"",
+            }];
+        }
     } else {
         [self clearLiveDSP];
     }
+    [self evaluateLiveTransitionTick];
 }
 
 - (void)evaluateLiveTransitionTick {
     if (!SGFlag(SGKeyAutoMixStudio, YES)) return;
     SPTPlayerState *state = SGPlayerState();
-    if (!state || state.isPaused || state.duration <= 20.0) return;
+    if (!state || state.duration <= 20.0) {
+        if (self.mixWindowAvailable) {
+            self.mixWindowAvailable = NO;
+            [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixProgressBarDidUpdateNotification object:self];
+        }
+        return;
+    }
 
     double pos = [state respondsToSelector:@selector(position)] ? state.position : 0;
     double dur = state.duration;
-    double transDur = MAX(4.0, MIN(18.0, self.activeLiveDuration ?: 6.0));
+    double transDur = MAX(4.0, MIN(14.0, self.activeLiveDuration ?: 8.0));
     double rem = dur - pos;
+    BOOL hasNext = (SGNextFutureTrack(state) != nil);
 
-    if (rem > 0 && rem <= transDur) {
+    double newStartFrac = MAX(0.55, MIN(0.96, (dur - transDur) / dur));
+    double remToMix = MAX(0.0, rem - transDur);
+    NSInteger newPhase = (rem <= transDur) ? 2 : ((rem <= transDur + 6.0) ? 1 : 0);
+
+    BOOL barChanged = (self.mixWindowAvailable != hasNext)
+        || fabs(self.mixStartFraction - newStartFrac) > 0.005
+        || (self.mixZonePhase != newPhase)
+        || (newPhase == 1 && fabs(self.remainingToMix - remToMix) >= 0.9);
+
+    self.mixWindowAvailable = hasNext;
+    self.mixStartFraction = newStartFrac;
+    self.activeTransitionDuration = transDur;
+    self.remainingToMix = remToMix;
+    self.mixZonePhase = newPhase;
+
+    if (barChanged) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixProgressBarDidUpdateNotification object:self];
+    }
+
+    if (state.isPaused) return;
+    self.lastEvaluatedRem = rem;
+
+    // Pre-fetch next track PCM intro well ahead of the Mix Zone
+    if (hasNext && rem <= MAX(30.0, transDur + 18.0)) {
+        [self preloadIncomingAudioIfNeededForTrack:self.activeNextModel uri:self.nextLiveTrackURI duration:transDur];
+    }
+
+    // Preparation phase ("預備", 6s ahead of Mix Zone): preload covers into SGDualCoverTransitionOverlay
+    if (hasNext && rem <= transDur + 6.0 && rem > transDur) {
+        if (!self.sentPreparePhase && SGFlag(SGKeyAutoMixDualCover, YES)) {
+            self.sentPreparePhase = YES;
+            [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
+                                                                object:self
+                                                              userInfo:@{
+                @"active": @YES,
+                @"phase": @"prepare",
+                @"duration": @(transDur),
+                @"outgoingTitle": state.track.trackTitle ?: @"",
+                @"incomingTitle": SGNextFutureTrack(state).trackTitle ?: @"",
+            }];
+        }
+    }
+
+    if (hasNext && rem > 0 && rem <= transDur) {
         if (!atomic_load(&sg_liveActive)) {
             if (self.activeLiveRecipe) {
                 SGBakeRecipe(self.activeLiveRecipe, &sg_liveBaked);
             } else {
-                // Default transparent blend curve
                 SGMixTrack *dummyA = [SGMixTrack new], *dummyB = [SGMixTrack new];
                 SGMixRecipe *fallback = [SGMixRecipe defaultRecipeFrom:dummyA to:dummyB];
                 SGBakeRecipe(fallback, &sg_liveBaked);
             }
             SGDeckDSPReset(&sg_liveDeck, 44100.0);
+            SGDeckDSPReset(&sg_liveInDeck, 44100.0);
+
+            if (self.preloadedInPCM && [self.preloadedForURI isEqualToString:self.nextLiveTrackURI] && self.preloadedInPCM.frameCount > 0) {
+                atomic_store_explicit(&sg_liveInL, self.preloadedInPCM.leftPointer, memory_order_relaxed);
+                atomic_store_explicit(&sg_liveInR, self.preloadedInPCM.rightPointer, memory_order_relaxed);
+                atomic_store_explicit(&sg_liveInCount, self.preloadedInPCM.frameCount, memory_order_relaxed);
+                sg_liveInRate = self.preloadedInPCM.sampleRate;
+                sg_liveInCursor = 0.0;
+            } else {
+                atomic_store_explicit(&sg_liveInCount, 0, memory_order_relaxed);
+            }
+
             atomic_store_explicit(&sg_liveOutgoing, true, memory_order_relaxed);
             atomic_store_explicit(&sg_liveFramesDone, 0, memory_order_relaxed);
             atomic_store_explicit(&sg_liveTotalFrames, (uint64_t)(transDur * 44100.0), memory_order_relaxed);
             atomic_store_explicit(&sg_liveActive, true, memory_order_release);
             SGPlayerSetMixProcessor(&SGLiveMixRenderCallback);
         }
-        if (atomic_load(&sg_liveOutgoing) && SGFlag(SGKeyAutoMixDualCover, YES)) {
-            double halfOut = MAX(0.0, MIN(1.0, (transDur - rem) / transDur));
-            double prog = 0.50 * halfOut;
+
+        // If Spotify core did NOT natively crossfade early past transDur - 0.6s, blend our preloaded incoming PCM!
+        if (atomic_load(&sg_liveOutgoing) && rem <= transDur - 0.6 && atomic_load(&sg_liveInCount) > 0) {
+            atomic_store_explicit(&sg_liveBlendInPCM, true, memory_order_release);
+        }
+
+        if (!self.sentStartPhase && SGFlag(SGKeyAutoMixDualCover, YES)) {
+            self.sentStartPhase = YES;
             [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
                                                                 object:self
                                                               userInfo:@{
                 @"active": @YES,
-                @"progress": @(prog),
-                @"isIncomingPhase": @NO,
+                @"phase": @"start",
+                @"duration": @(transDur),
                 @"outgoingTitle": state.track.trackTitle ?: @"",
                 @"incomingTitle": SGNextFutureTrack(state).trackTitle ?: @"",
             }];
         }
     } else if (atomic_load(&sg_liveActive) && !atomic_load(&sg_liveOutgoing)) {
-        double incomingAnimDur = MAX(2.5, MIN(5.0, transDur));
-        if (pos <= incomingAnimDur) {
-            if (SGFlag(SGKeyAutoMixDualCover, YES)) {
-                double halfIn = MAX(0.0, MIN(1.0, pos / incomingAnimDur));
-                double prog = 0.50 + 0.50 * halfIn;
-                [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
-                                                                    object:self
-                                                                  userInfo:@{
-                    @"active": @YES,
-                    @"progress": @(prog),
-                    @"isIncomingPhase": @YES,
-                    @"incomingTitle": state.track.trackTitle ?: @"",
-                }];
-            }
-        } else if (pos <= transDur) {
-            // Animation finished expanding to 100%; hide dual-cover smoothly while DSP tail finishes
-            [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
-                                                                object:self
-                                                              userInfo:@{ @"active": @NO, @"progress": @1.0 }];
-        } else {
+        if (pos > transDur) {
             [self clearLiveDSP];
         }
-    } else if (pos > transDur && atomic_load(&sg_liveActive)) {
+    } else if (pos > transDur && rem > transDur + 6.5 && atomic_load(&sg_liveActive)) {
         [self clearLiveDSP];
     }
 }
 
 - (void)clearLiveDSP {
+    atomic_store_explicit(&sg_liveBlendInPCM, false, memory_order_release);
     if (atomic_load(&sg_liveActive)) {
         atomic_store_explicit(&sg_liveActive, false, memory_order_release);
         SGPlayerSetMixProcessor(NULL);
         [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixTransitionNotification
                                                             object:self
-                                                          userInfo:@{ @"active": @NO, @"progress": @0.0 }];
+                                                          userInfo:@{ @"active": @NO, @"phase": @"end" }];
+    }
+    if (self.preloadedInPCM) {
+        SGMixPCMBuffer *toRelease = self.preloadedInPCM;
+        self.preloadedInPCM = nil;
+        self.preloadedForURI = nil;
+        // Keep buffer alive briefly past any in-flight audio render callback
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            (void)toRelease;
+        });
     }
 }
 

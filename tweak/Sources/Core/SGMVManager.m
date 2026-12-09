@@ -4,33 +4,59 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 
 NSNotificationName const SGMVManagerStatusDidChangeNotification = @"SGMVManagerStatusDidChangeNotification";
+NSNotificationName const SGMVAvailabilityDidChangeNotification = @"SGMVAvailabilityDidChangeNotification";
+NSNotificationName const SGMVPlaylistVideoFilterDidChangeNotification = @"SGMVPlaylistVideoFilterDidChangeNotification";
+
+static NSString *const SGKeyMVAvailCache = @"spotifyglass.mv.availCache.v1";
 
 static NSString *const kWebUserAgent =
-    @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+    @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
 static NSString *const kIOSUserAgent =
-    @"com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X)";
+    @"com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)";
 static NSString *const kAndroidVRUserAgent =
-    @"com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    @"com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+static NSString *const kWebClientVersion = @"2.20251201.01.00";
 
 static NSArray<NSString *> *PipedMirrors(void) {
     return @[
         @"https://pipedapi.kavin.rocks",
-        @"https://pipedapi.adminforge.de",
         @"https://api.piped.private.coffee",
+        @"https://pipedapi.adminforge.de",
     ];
 }
 
 static NSArray<NSString *> *InvidiousMirrors(void) {
     return @[
         @"https://inv.nadeko.net",
-        @"https://invidious.nerdvpn.de",
+        @"https://invidious.fdn.fr",
+        @"https://invidious.privacyredirect.com",
     ];
 }
 
 @implementation SGMVCandidate
 @end
 
-#pragma mark - Text Normalization & Official MV Scoring
+#pragma mark - Text Normalization, Cleaning & Official MV Scoring
+
+static NSString *SGCleanTrackTitleForSearch(NSString *raw) {
+    if (!raw.length) return @"";
+    static NSRegularExpression *parenRe, *dashRe;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        parenRe = [NSRegularExpression regularExpressionWithPattern:
+            @"\\s*[\\(\\[](?:feat\\.?|ft\\.?|with|explicit|deluxe|remaster|bonus|radio edit|album version|single version)[^\\)\\]]*[\\)\\]]"
+                                                           options:NSRegularExpressionCaseInsensitive
+                                                             error:nil];
+        dashRe = [NSRegularExpression regularExpressionWithPattern:
+            @"\\s*-\\s*(?:remaster(?:ed)?|radio edit|single version|deluxe|bonus|explicit|from\\s+.*).*$"
+                                                          options:NSRegularExpressionCaseInsensitive
+                                                            error:nil];
+    });
+    NSString *s = [parenRe stringByReplacingMatchesInString:raw options:0 range:NSMakeRange(0, raw.length) withTemplate:@""];
+    s = [dashRe stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@""];
+    s = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return s.length ? s : raw;
+}
 
 static NSString *SGNormalizeTokenString(NSString *raw) {
     if (!raw.length) return @"";
@@ -39,7 +65,8 @@ static NSString *SGNormalizeTokenString(NSString *raw) {
     static NSRegularExpression *nonAlnum;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        nonAlnum = [NSRegularExpression regularExpressionWithPattern:@"[^a-z0-9\\s]+" options:0 error:nil];
+        // Preserve Unicode letters & numbers (CJK, accented Latin, Cyrillic, etc.) alongside ASCII!
+        nonAlnum = [NSRegularExpression regularExpressionWithPattern:@"[^\\p{L}\\p{N}\\s]+" options:0 error:nil];
     });
     NSString *clean = [nonAlnum stringByReplacingMatchesInString:folded options:0 range:NSMakeRange(0, folded.length) withTemplate:@" "];
     NSArray<NSString *> *parts = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -48,6 +75,13 @@ static NSString *SGNormalizeTokenString(NSString *raw) {
         if (p.length > 0) [kept addObject:p];
     }
     return [kept componentsJoinedByString:@" "];
+}
+
+static BOOL SGTokenMatches(NSString *haystack, NSString *token) {
+    if (!token.length || !haystack.length) return NO;
+    // Allow 1-char CJK tokens while requiring >= 2 chars for ASCII words to reduce false hits.
+    if (token.length == 1 && [token characterAtIndex:0] < 0x2E80) return NO;
+    return [haystack containsString:token];
 }
 
 static NSTimeInterval SGParseLengthText(NSString *text) {
@@ -70,25 +104,26 @@ static NSInteger SGScoreMVCandidate(SGMVCandidate *cand,
     NSInteger score = 0;
     BOOL officialFlag = NO;
 
-    // Artist & Track tokens
     NSArray<NSString *> *artistWords = artistNorm.length ? [artistNorm componentsSeparatedByString:@" "] : @[];
     NSInteger artistMatches = 0;
     for (NSString *w in artistWords) {
-        if (w.length >= 2 && ([titleNorm containsString:w] || [chanNorm containsString:w])) artistMatches++;
+        if (SGTokenMatches(titleNorm, w) || SGTokenMatches(chanNorm, w)) artistMatches++;
     }
     score += artistMatches * 22;
 
     NSArray<NSString *> *trackWords = trackNorm.length ? [trackNorm componentsSeparatedByString:@" "] : @[];
     NSInteger trackMatches = 0;
+    NSInteger trackCount = 0;
     for (NSString *w in trackWords) {
-        if (w.length >= 2 && [titleNorm containsString:w]) trackMatches++;
+        if (w.length == 1 && [w characterAtIndex:0] < 0x2E80) continue;
+        trackCount++;
+        if ([titleNorm containsString:w]) trackMatches++;
     }
-    if (trackWords.count > 0) {
-        score += (trackMatches * 45) / (NSInteger)trackWords.count;
+    if (trackCount > 0) {
+        score += (trackMatches * 50) / trackCount;
         if (trackMatches == 0) score -= 70;
     }
 
-    // Channel trust
     if ([chanNorm containsString:@"vevo"]) {
         score += 75;
         officialFlag = YES;
@@ -101,7 +136,6 @@ static NSInteger SGScoreMVCandidate(SGMVCandidate *cand,
         score -= 120;
     }
 
-    // Official Music Video tags
     if ([titleNorm containsString:@"official music video"]) {
         score += 90;
         officialFlag = YES;
@@ -111,22 +145,20 @@ static NSInteger SGScoreMVCandidate(SGMVCandidate *cand,
     } else if ([titleNorm containsString:@"official mv"] || [titleNorm containsString:@" m v"] || [titleNorm hasSuffix:@" mv"]) {
         score += 65;
         officialFlag = YES;
-    } else if ([titleNorm containsString:@"music video"]) {
+    } else if ([titleNorm containsString:@"music video"] || [titleNorm containsString:@"official visualizer"]) {
         score += 45;
         officialFlag = YES;
     }
 
-    // Non-MV penalties
     NSArray<NSString *> *badTokens = @[@"lyric", @"lyrics", @"official audio", @"audio only", @"karaoke",
                                        @"reaction", @"cover", @"instrumental", @"slowed", @"sped up",
                                        @"nightcore", @"teaser", @"trailer", @"shorts", @"1 hour"];
     for (NSString *bad in badTokens) {
         if ([titleNorm containsString:bad] && ![trackNorm containsString:bad]) score -= 95;
     }
-    if ([titleNorm containsString:@" live"] && ![trackNorm containsString:@"live"]) score -= 50;
+    if ([titleNorm containsString:@" live"] && ![trackNorm containsString:@"live"]) score -= 45;
     if ([titleNorm containsString:@"remix"] && ![trackNorm containsString:@"remix"]) score -= 45;
 
-    // Duration alignment
     if (expectedDuration > 20 && cand.durationSeconds > 5) {
         double diff = fabs(cand.durationSeconds - expectedDuration);
         if (diff <= 15.0) score += 45;
@@ -205,6 +237,11 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSURL *> *streamCache;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<SGMVCandidate *> *> *searchCache;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *playerJSMap; // playerURL -> base.js text
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *availMap;    // availKey -> @(SGMVAvailability)
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray *> *availCompletions;
+@property (nonatomic, strong) NSMutableSet<NSString *> *videoFilterPlaylists;
+@property (nonatomic, strong) dispatch_semaphore_t availConcurrencySem;
+@property (nonatomic, strong) dispatch_queue_t availQueue;
 @property (nonatomic, copy, nullable) NSString *currentTrackKey;
 @property (nonatomic, strong, nullable) NSURL *currentVideoURL;
 @property (atomic, assign) NSUInteger requestToken;
@@ -238,7 +275,27 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
         _streamCache = [NSMutableDictionary dictionary];
         _searchCache = [NSMutableDictionary dictionary];
         _playerJSMap = [NSMutableDictionary dictionary];
+        _availMap = [NSMutableDictionary dictionary];
+        _availCompletions = [NSMutableDictionary dictionary];
+        _videoFilterPlaylists = [NSMutableSet set];
+        _availConcurrencySem = dispatch_semaphore_create(4);
+        _availQueue = dispatch_queue_create("com.vitrine.mv.avail", DISPATCH_QUEUE_CONCURRENT);
         _candidates = @[];
+
+        // Load persistent availability cache (7d TTL for hits, 12h TTL for misses)
+        NSDictionary *persisted = [NSUserDefaults.standardUserDefaults dictionaryForKey:SGKeyMVAvailCache];
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if ([persisted isKindOfClass:NSDictionary.class]) {
+            [persisted enumerateKeysAndObjectsUsingBlock:^(id key, id val, BOOL *stop) {
+                if (![key isKindOfClass:NSString.class] || ![val isKindOfClass:NSDictionary.class]) return;
+                BOOL has = [val[@"has"] boolValue];
+                NSTimeInterval ts = [val[@"ts"] doubleValue];
+                NSTimeInterval ttl = has ? (7.0 * 86400.0) : (12.0 * 3600.0);
+                if (now - ts < ttl) {
+                    self->_availMap[key] = @(has ? SGMVAvailabilityAvailable : SGMVAvailabilityUnavailable);
+                }
+            }];
+        }
 
         _player = [[AVPlayer alloc] init];
         _player.muted = YES;
@@ -269,6 +326,151 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
 
 - (BOOL)isMVFeatureEnabled {
     return SGEnabled(SGKeyMVEnabled);
+}
+
+#pragma mark - Playlist Video Filter & Availability Badges
+
+- (NSString *)availabilityKeyForTrack:(NSString *)trackName artist:(nullable NSString *)artistName {
+    NSString *cleanTrack = SGNormalizeTokenString(SGCleanTrackTitleForSearch(trackName ?: @""));
+    NSString *cleanArtist = SGNormalizeTokenString(artistName ?: @"");
+    return [NSString stringWithFormat:@"%@|%@", cleanArtist, cleanTrack];
+}
+
+- (SGMVAvailability)availabilityForTrack:(NSString *)trackName artist:(nullable NSString *)artistName {
+    if (!trackName.length || ![self isMVFeatureEnabled]) return SGMVAvailabilityUnknown;
+    NSString *key = [self availabilityKeyForTrack:trackName artist:artistName];
+    @synchronized (self.availMap) {
+        NSNumber *n = self.availMap[key];
+        if (n) return (SGMVAvailability)n.integerValue;
+    }
+    return SGMVAvailabilityUnknown;
+}
+
+- (void)recordAvailability:(BOOL)available forKey:(NSString *)key {
+    if (!key.length) return;
+    NSArray *callbacks = nil;
+    @synchronized (self.availMap) {
+        self.availMap[key] = @(available ? SGMVAvailabilityAvailable : SGMVAvailabilityUnavailable);
+        callbacks = [self.availCompletions[key] copy];
+        [self.availCompletions removeObjectForKey:key];
+    }
+
+    // Persist compact availability cache asynchronously
+    static NSObject *availDiskLock;
+    static dispatch_once_t lockOnce;
+    dispatch_once(&lockOnce, ^{ availDiskLock = [NSObject new]; });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @synchronized (availDiskLock) {
+            NSMutableDictionary *disk = [[NSUserDefaults.standardUserDefaults dictionaryForKey:SGKeyMVAvailCache] mutableCopy]
+                ?: [NSMutableDictionary dictionary];
+            if (disk.count > 900) {
+                NSArray *keys = disk.allKeys;
+                for (NSUInteger i = 0; i < 200 && i < keys.count; i++) [disk removeObjectForKey:keys[i]];
+            }
+            disk[key] = @{ @"has": @(available), @"ts": @([NSDate date].timeIntervalSince1970) };
+            [NSUserDefaults.standardUserDefaults setObject:disk forKey:SGKeyMVAvailCache];
+        }
+    });
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (void (^cb)(BOOL) in callbacks) cb(available);
+        [[NSNotificationCenter defaultCenter] postNotificationName:SGMVAvailabilityDidChangeNotification
+                                                            object:self
+                                                          userInfo:@{ @"key": key, @"available": @(available) }];
+    });
+}
+
+- (void)checkMVAvailabilityForTrack:(NSString *)trackName
+                             artist:(nullable NSString *)artistName
+                         completion:(nullable void (^)(BOOL available))completion {
+    if (!trackName.length || ![self isMVFeatureEnabled]) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO); });
+        return;
+    }
+    NSString *key = [self availabilityKeyForTrack:trackName artist:artistName];
+    @synchronized (self.availMap) {
+        NSNumber *cur = self.availMap[key];
+        if (cur && cur.integerValue == SGMVAvailabilityAvailable) {
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(YES); });
+            return;
+        }
+        if (cur && cur.integerValue == SGMVAvailabilityUnavailable) {
+            if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(NO); });
+            return;
+        }
+        if (completion) {
+            NSMutableArray *list = self.availCompletions[key];
+            if (!list) {
+                list = [NSMutableArray array];
+                self.availCompletions[key] = list;
+            }
+            [list addObject:[completion copy]];
+        }
+        if (cur && cur.integerValue == SGMVAvailabilityChecking) return;
+        self.availMap[key] = @(SGMVAvailabilityChecking);
+    }
+
+    NSString *cleanTrack = SGCleanTrackTitleForSearch(trackName);
+    NSString *safeArtist = artistName ?: @"";
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self.availQueue, ^{
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        dispatch_semaphore_wait(s.availConcurrencySem, DISPATCH_TIME_FOREVER);
+
+        NSString *q1 = [NSString stringWithFormat:@"%@ %@ official music video", safeArtist, cleanTrack];
+        [s performInnerTubeSearchWithQuery:q1 track:cleanTrack artist:safeArtist expectedDuration:0 completion:^(NSArray<SGMVCandidate *> *ranked) {
+            BOOL hit = (ranked.firstObject && ranked.firstObject.score >= 10);
+            if (hit) {
+                dispatch_semaphore_signal(s.availConcurrencySem);
+                [s recordAvailability:YES forKey:key];
+                return;
+            }
+            // Fallback: check YouTube HTML /results or broad query + iTunes musicVideo search
+            NSString *q2 = [NSString stringWithFormat:@"%@ %@", safeArtist, cleanTrack];
+            [s performYouTubeWebResultsFallbackWithQuery:q2 track:cleanTrack artist:safeArtist expectedDuration:0 completion:^(NSArray<SGMVCandidate *> *webRanked) {
+                BOOL webHit = NO;
+                for (SGMVCandidate *c in webRanked) {
+                    if (c.score >= 20 || c.isOfficial) { webHit = YES; break; }
+                }
+                if (webHit) {
+                    dispatch_semaphore_signal(s.availConcurrencySem);
+                    [s recordAvailability:YES forKey:key];
+                    return;
+                }
+                [s checkITunesMusicVideoExistsForTrack:cleanTrack artist:safeArtist completion:^(BOOL itunesHit) {
+                    dispatch_semaphore_signal(s.availConcurrencySem);
+                    [s recordAvailability:itunesHit forKey:key];
+                }];
+            }];
+        }];
+    });
+}
+
+- (BOOL)isPlaylistVideoFilterEnabled:(NSString *)playlistKey {
+    if (!playlistKey.length) return NO;
+    @synchronized (self.videoFilterPlaylists) {
+        return [self.videoFilterPlaylists containsObject:playlistKey];
+    }
+}
+
+- (void)setPlaylistVideoFilterEnabled:(BOOL)enabled forPlaylist:(NSString *)playlistKey {
+    if (!playlistKey.length) return;
+    @synchronized (self.videoFilterPlaylists) {
+        if (enabled) [self.videoFilterPlaylists addObject:playlistKey];
+        else [self.videoFilterPlaylists removeObject:playlistKey];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:SGMVPlaylistVideoFilterDidChangeNotification
+                                                            object:self
+                                                          userInfo:@{ @"playlistKey": playlistKey, @"enabled": @(enabled) }];
+    });
+}
+
+- (BOOL)togglePlaylistVideoFilter:(NSString *)playlistKey {
+    BOOL next = ![self isPlaylistVideoFilterEnabled:playlistKey];
+    [self setPlaylistVideoFilterEnabled:next forPlaylist:playlistKey];
+    return next;
 }
 
 - (BOOL)hasVideo {
@@ -410,52 +612,120 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     }];
 }
 
-#pragma mark - InnerTube Search (No External Server)
+#pragma mark - InnerTube + YouTube Web Search + iTunes MV Fallback
 
 - (void)searchYouTubeMVForTrack:(NSString *)track
                          artist:(NSString *)artist
                expectedDuration:(NSTimeInterval)duration
                           token:(NSUInteger)token
                      completion:(nullable void (^)(BOOL hasVideo))completion {
+    NSString *cleanTrack = SGCleanTrackTitleForSearch(track);
     BOOL officialOnly = SGEnabled(SGKeyMVOfficialOnly);
-    NSString *query = officialOnly
-        ? [NSString stringWithFormat:@"%@ %@ official music video", artist, track]
-        : [NSString stringWithFormat:@"%@ %@", artist, track];
+    NSString *query1 = officialOnly
+        ? [NSString stringWithFormat:@"%@ %@ official music video", artist, cleanTrack]
+        : [NSString stringWithFormat:@"%@ %@ music video", artist, cleanTrack];
 
-    [self performInnerTubeSearchWithQuery:query
-                                    track:track
-                                   artist:artist
-                         expectedDuration:duration
-                               completion:^(NSArray<SGMVCandidate *> *ranked) {
+    [self performCombinedYouTubeSearchWithQuery:query1
+                                          track:cleanTrack
+                                         artist:artist
+                               expectedDuration:duration
+                                     completion:^(NSArray<SGMVCandidate *> *ranked) {
         if (token != self.requestToken) return;
         if (ranked.count > 0) {
-            [self finishSearchWithCandidates:ranked token:token completion:completion];
+            [self finishSearchWithCandidates:ranked track:cleanTrack artist:artist token:token completion:completion];
             return;
         }
-        // Fallback query without "official music video" suffix if first search returned empty
-        NSString *broadQuery = [NSString stringWithFormat:@"%@ %@ music video", artist, track];
-        [self performInnerTubeSearchWithQuery:broadQuery
-                                        track:track
-                                       artist:artist
-                             expectedDuration:duration
-                                   completion:^(NSArray<SGMVCandidate *> *fallbackRanked) {
+        // Broad fallback without "official music video" so tracks titled just "Artist - Title" or visualizers match!
+        NSString *broadQuery = [NSString stringWithFormat:@"%@ %@", artist, cleanTrack];
+        [self performCombinedYouTubeSearchWithQuery:broadQuery
+                                              track:cleanTrack
+                                             artist:artist
+                                   expectedDuration:duration
+                                         completion:^(NSArray<SGMVCandidate *> *fallbackRanked) {
             if (token != self.requestToken) return;
             if (fallbackRanked.count > 0) {
-                [self finishSearchWithCandidates:fallbackRanked token:token completion:completion];
+                [self finishSearchWithCandidates:fallbackRanked track:cleanTrack artist:artist token:token completion:completion];
                 return;
             }
             if (SGEnabled(SGKeyMVMirrors)) {
-                [self searchPipedMirrorsForQuery:query track:track artist:artist expectedDuration:duration index:0 token:token completion:completion];
+                [self searchPipedMirrorsForQuery:query1 track:cleanTrack artist:artist expectedDuration:duration index:0 token:token completion:completion];
             } else {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (token != self.requestToken) return;
-                    self.loadState = SGMVLoadStateUnavailable;
-                    [self notifyStatusChanged];
-                    if (completion) completion(NO);
-                });
+                [self fallbackToITunesMVForTrack:cleanTrack artist:artist token:token completion:completion];
             }
         }];
     }];
+}
+
+- (void)performCombinedYouTubeSearchWithQuery:(NSString *)query
+                                        track:(NSString *)track
+                                       artist:(NSString *)artist
+                             expectedDuration:(NSTimeInterval)duration
+                                   completion:(void (^)(NSArray<SGMVCandidate *> *ranked))completion {
+    [self performInnerTubeSearchWithQuery:query track:track artist:artist expectedDuration:duration completion:^(NSArray<SGMVCandidate *> *ranked) {
+        if (ranked.count > 0) {
+            if (completion) completion(ranked);
+            return;
+        }
+        [self performYouTubeWebResultsFallbackWithQuery:query track:track artist:artist expectedDuration:duration completion:completion];
+    }];
+}
+
+- (void)performYouTubeWebResultsFallbackWithQuery:(NSString *)query
+                                            track:(NSString *)track
+                                           artist:(NSString *)artist
+                                 expectedDuration:(NSTimeInterval)duration
+                                       completion:(void (^)(NSArray<SGMVCandidate *> *ranked))completion {
+    NSString *encoded = [query stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"";
+    NSString *urlStr = [NSString stringWithFormat:@"https://www.youtube.com/results?search_query=%@&sp=EgIQAQ%%253D%%253D", encoded];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(@[]);
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    [req setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"en-US,en;q=0.9" forHTTPHeaderField:@"Accept-Language"];
+
+    [[self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSMutableArray<SGMVCandidate *> *found = [NSMutableArray array];
+        if (data && !err) {
+            NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (html.length) {
+                NSRange marker = [html rangeOfString:@"var ytInitialData = "];
+                if (marker.location == NSNotFound) marker = [html rangeOfString:@"window[\"ytInitialData\"] = "];
+                if (marker.location != NSNotFound) {
+                    NSUInteger start = NSMaxRange(marker);
+                    NSRange brace = [html rangeOfString:@"{" options:0 range:NSMakeRange(start, MIN(32, html.length - start))];
+                    if (brace.location != NSNotFound) {
+                        // Extract balanced JSON object up to 800KB
+                        NSInteger depth = 0;
+                        BOOL inStr = NO, esc = NO;
+                        NSUInteger len = html.length, end = NSNotFound;
+                        for (NSUInteger i = brace.location; i < len && (i - brace.location) < 850000; i++) {
+                            unichar c = [html characterAtIndex:i];
+                            if (esc) { esc = NO; continue; }
+                            if (c == '\\') { esc = YES; continue; }
+                            if (c == '"') { inStr = !inStr; continue; }
+                            if (inStr) continue;
+                            if (c == '{') depth++;
+                            else if (c == '}') {
+                                depth--;
+                                if (depth == 0) { end = i; break; }
+                            }
+                        }
+                        if (end != NSNotFound) {
+                            NSString *jsonStr = [html substringWithRange:NSMakeRange(brace.location, end - brace.location + 1)];
+                            NSData *jsonData = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+                            id root = jsonData ? [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:nil] : nil;
+                            [self collectVideoRenderersFromNode:root into:found];
+                        }
+                    }
+                }
+            }
+        }
+        NSArray<SGMVCandidate *> *ranked = [self rankCandidates:found track:track artist:artist expectedDuration:duration];
+        if (completion) completion(ranked);
+    }] resume];
 }
 
 - (void)performInnerTubeSearchWithQuery:(NSString *)query
@@ -469,13 +739,13 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     [req setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
     [req setValue:@"1" forHTTPHeaderField:@"X-YouTube-Client-Name"];
-    [req setValue:@"2.20241107.01.00" forHTTPHeaderField:@"X-YouTube-Client-Version"];
+    [req setValue:kWebClientVersion forHTTPHeaderField:@"X-YouTube-Client-Version"];
 
     NSDictionary *payload = @{
         @"context": @{
             @"client": @{
                 @"clientName": @"WEB",
-                @"clientVersion": @"2.20241107.01.00",
+                @"clientVersion": kWebClientVersion,
                 @"hl": @"en",
                 @"gl": @"US",
             }
@@ -569,33 +839,33 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
 
     NSMutableSet<NSString *> *seenIds = [NSMutableSet set];
     NSMutableArray<SGMVCandidate *> *filtered = [NSMutableArray array];
+    NSMutableArray<SGMVCandidate *> *relaxed = [NSMutableArray array];
     for (SGMVCandidate *c in candidates) {
         if (!c.videoId.length || [seenIds containsObject:c.videoId]) continue;
         [seenIds addObject:c.videoId];
         c.score = SGScoreMVCandidate(c, trackNorm, artistNorm, expectedDuration);
-        if (officialOnly && c.score < -35) continue;
+        if (c.score >= -85) [relaxed addObject:c];
+        if (officialOnly && c.score < -45) continue;
         [filtered addObject:c];
     }
-    [filtered sortUsingComparator:^NSComparisonResult(SGMVCandidate *a, SGMVCandidate *b) {
+    NSArray<SGMVCandidate *> *pool = filtered.count > 0 ? filtered : relaxed;
+    NSMutableArray<SGMVCandidate *> *sorted = [pool mutableCopy];
+    [sorted sortUsingComparator:^NSComparisonResult(SGMVCandidate *a, SGMVCandidate *b) {
         if (a.score > b.score) return NSOrderedAscending;
         if (a.score < b.score) return NSOrderedDescending;
         return NSOrderedSame;
     }];
-    if (filtered.count > 6) return [filtered subarrayWithRange:NSMakeRange(0, 6)];
-    return filtered;
+    if (sorted.count > 6) return [sorted subarrayWithRange:NSMakeRange(0, 6)];
+    return sorted;
 }
 
 - (void)finishSearchWithCandidates:(NSArray<SGMVCandidate *> *)ranked
+                             track:(NSString *)track
+                            artist:(NSString *)artist
                              token:(NSUInteger)token
                         completion:(nullable void (^)(BOOL hasVideo))completion {
-    SGMVCandidate *best = ranked.firstObject;
-    if (!best.videoId.length) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (token != self.requestToken) return;
-            self.loadState = SGMVLoadStateUnavailable;
-            [self notifyStatusChanged];
-            if (completion) completion(NO);
-        });
+    if (!ranked.count) {
+        [self fallbackToITunesMVForTrack:track artist:artist token:token completion:completion];
         return;
     }
 
@@ -603,20 +873,76 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (token != self.requestToken) return;
         self.candidates = ranked;
-        self.activeCandidate = best;
+        self.activeCandidate = ranked.firstObject;
         if (cacheKey.length) self.searchCache[cacheKey] = ranked;
     });
 
-    [self resolveVideoStreamForVideoID:best.videoId
+    [self resolveCandidatesSequentially:ranked
+                                  index:0
+                                  track:track
+                                 artist:artist
+                               cacheKey:cacheKey
+                                  token:token
+                             completion:completion];
+}
+
+- (void)resolveCandidatesSequentially:(NSArray<SGMVCandidate *> *)ranked
+                                index:(NSUInteger)idx
+                                track:(NSString *)track
+                               artist:(NSString *)artist
+                             cacheKey:(nullable NSString *)cacheKey
+                                token:(NSUInteger)token
+                           completion:(nullable void (^)(BOOL hasVideo))completion {
+    if (token != self.requestToken) return;
+    if (idx >= ranked.count || idx >= 4) {
+        [self fallbackToITunesMVForTrack:track artist:artist token:token completion:completion];
+        return;
+    }
+    SGMVCandidate *cand = ranked[idx];
+    [self resolveVideoStreamForVideoID:cand.videoId
                          audioRequired:self.isStandaloneAudioEnabled
                                  token:token
                             completion:^(NSURL * _Nullable url, NSString * _Nullable sourceLabel) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (token != self.requestToken) return;
-            if (url) {
+        if (token != self.requestToken) return;
+        if (url) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (token != self.requestToken) return;
+                self.activeCandidate = cand;
                 if (cacheKey.length) self.streamCache[cacheKey] = url;
                 self.resolvedSourceLabel = sourceLabel;
+                NSString *availKey = [self availabilityKeyForTrack:self.currentTrackTitle ?: track artist:self.currentArtistName ?: artist];
+                [self recordAvailability:YES forKey:availKey];
                 [self applyResolvedVideoURL:url token:token completion:completion];
+            });
+        } else {
+            [self resolveCandidatesSequentially:ranked index:idx + 1 track:track artist:artist cacheKey:cacheKey token:token completion:completion];
+        }
+    }];
+}
+
+#pragma mark - iTunes Music Video Fallback
+
+- (void)checkITunesMusicVideoExistsForTrack:(NSString *)track
+                                     artist:(NSString *)artist
+                                 completion:(void (^)(BOOL exists))completion {
+    [self queryITunesMusicVideoForTrack:track artist:artist completion:^(NSURL * _Nullable previewURL) {
+        if (completion) completion(previewURL != nil);
+    }];
+}
+
+- (void)fallbackToITunesMVForTrack:(NSString *)track
+                            artist:(NSString *)artist
+                             token:(NSUInteger)token
+                        completion:(nullable void (^)(BOOL hasVideo))completion {
+    [self queryITunesMusicVideoForTrack:track artist:artist completion:^(NSURL * _Nullable previewURL) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (token != self.requestToken) return;
+            if (previewURL) {
+                if (self.currentTrackKey.length) self.streamCache[self.currentTrackKey] = previewURL;
+                self.resolvedSourceLabel = @"Apple Music Video";
+                NSString *availKey = [self availabilityKeyForTrack:self.currentTrackTitle ?: track artist:self.currentArtistName ?: artist];
+                [self recordAvailability:YES forKey:availKey];
+                [self applyResolvedVideoURL:previewURL token:token completion:completion];
             } else {
                 self.loadState = SGMVLoadStateUnavailable;
                 [self notifyStatusChanged];
@@ -624,6 +950,42 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
             }
         });
     }];
+}
+
+- (void)queryITunesMusicVideoForTrack:(NSString *)track
+                               artist:(NSString *)artist
+                           completion:(void (^)(NSURL * _Nullable previewURL))completion {
+    NSString *term = [NSString stringWithFormat:@"%@ %@", artist ?: @"", SGCleanTrackTitleForSearch(track ?: @"")];
+    NSString *encoded = [term stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @"";
+    NSString *urlStr = [NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&entity=musicVideo&limit=5", encoded];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(nil);
+        return;
+    }
+    [[self.session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSURL *found = nil;
+        if (data && !err) {
+            id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            NSArray *results = [root isKindOfClass:NSDictionary.class] && [root[@"results"] isKindOfClass:NSArray.class] ? root[@"results"] : nil;
+            NSString *tNorm = SGNormalizeTokenString(SGCleanTrackTitleForSearch(track ?: @""));
+            NSString *aNorm = SGNormalizeTokenString(artist ?: @"");
+            for (id item in results) {
+                if (![item isKindOfClass:NSDictionary.class]) continue;
+                NSString *pUrl = [item[@"previewUrl"] isKindOfClass:NSString.class] ? item[@"previewUrl"] : nil;
+                if (!pUrl.length) continue;
+                NSString *rTrack = SGNormalizeTokenString([item[@"trackName"] isKindOfClass:NSString.class] ? item[@"trackName"] : @"");
+                NSString *rArt = SGNormalizeTokenString([item[@"artistName"] isKindOfClass:NSString.class] ? item[@"artistName"] : @"");
+                BOOL trackOK = (!tNorm.length || [rTrack containsString:tNorm] || [tNorm containsString:rTrack]);
+                BOOL artistOK = (!aNorm.length || [rArt containsString:aNorm] || [aNorm containsString:rArt]);
+                if (trackOK && artistOK) {
+                    found = [NSURL URLWithString:pUrl];
+                    break;
+                }
+            }
+        }
+        if (completion) completion(found);
+    }] resume];
 }
 
 #pragma mark - Mirror Search Fallback (Piped)
@@ -637,12 +999,7 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                         completion:(nullable void (^)(BOOL hasVideo))completion {
     NSArray<NSString *> *mirrors = PipedMirrors();
     if (idx >= mirrors.count) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (token != self.requestToken) return;
-            self.loadState = SGMVLoadStateUnavailable;
-            [self notifyStatusChanged];
-            if (completion) completion(NO);
-        });
+        [self fallbackToITunesMVForTrack:track artist:artist token:token completion:completion];
         return;
     }
 
@@ -679,56 +1036,71 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
         }
         NSArray<SGMVCandidate *> *ranked = [self rankCandidates:parsed track:track artist:artist expectedDuration:duration];
         if (ranked.count > 0) {
-            [self finishSearchWithCandidates:ranked token:token completion:completion];
+            [self finishSearchWithCandidates:ranked track:track artist:artist token:token completion:completion];
         } else {
             [self searchPipedMirrorsForQuery:query track:track artist:artist expectedDuration:duration index:idx + 1 token:token completion:completion];
         }
     }] resume];
 }
 
-#pragma mark - Multi-Client Stream Resolution (iOS -> TV -> AndroidVR -> Web+JSC -> Mirrors)
+#pragma mark - Multi-Client Stream Resolution (AndroidVR -> iOS -> WatchHTML -> TV -> MWEB -> Web+JSC -> Mirrors)
 
 - (void)resolveVideoStreamForVideoID:(NSString *)videoId
                        audioRequired:(BOOL)audioRequired
                                token:(NSUInteger)token
                           completion:(void (^)(NSURL * _Nullable url, NSString * _Nullable sourceLabel))completion {
-    [self fetchInnerTubePlayerForVideoID:videoId clientKind:0 completion:^(NSDictionary * _Nullable json) {
+    [self fetchInnerTubePlayerForVideoID:videoId clientKind:2 completion:^(NSDictionary * _Nullable vrJSON) {
         if (token != self.requestToken) return;
-        NSURL *u = [self extractBestVideoURLFromPlayerJSON:json audioRequired:audioRequired];
-        if (u) {
-            if (completion) completion(u, @"YouTube iOS");
+        NSURL *u1 = [self extractBestVideoURLFromPlayerJSON:vrJSON audioRequired:audioRequired];
+        if (u1) {
+            if (completion) completion(u1, @"YouTube VR");
             return;
         }
-        [self fetchInnerTubePlayerForVideoID:videoId clientKind:1 completion:^(NSDictionary * _Nullable tvJSON) {
+        [self fetchInnerTubePlayerForVideoID:videoId clientKind:0 completion:^(NSDictionary * _Nullable iosJSON) {
             if (token != self.requestToken) return;
-            NSURL *u2 = [self extractBestVideoURLFromPlayerJSON:tvJSON audioRequired:audioRequired];
+            NSURL *u2 = [self extractBestVideoURLFromPlayerJSON:iosJSON audioRequired:audioRequired];
             if (u2) {
-                if (completion) completion(u2, @"YouTube TV");
+                if (completion) completion(u2, @"YouTube iOS");
                 return;
             }
-            [self fetchInnerTubePlayerForVideoID:videoId clientKind:2 completion:^(NSDictionary * _Nullable vrJSON) {
+            [self resolveViaWatchHTMLForVideoID:videoId audioRequired:audioRequired audioOnly:NO completion:^(NSURL * _Nullable htmlURL, NSTimeInterval unusedDur) {
                 if (token != self.requestToken) return;
-                NSURL *u3 = [self extractBestVideoURLFromPlayerJSON:vrJSON audioRequired:audioRequired];
-                if (u3) {
-                    if (completion) completion(u3, @"YouTube VR");
+                if (htmlURL) {
+                    if (completion) completion(htmlURL, @"YouTube Watch");
                     return;
                 }
-                [self resolveViaWebAndJavaScriptCoreForVideoID:videoId
-                                                 audioRequired:audioRequired
-                                                     audioOnly:NO
-                                                    completion:^(NSURL * _Nullable webURL, NSTimeInterval unusedDur) {
+                [self fetchInnerTubePlayerForVideoID:videoId clientKind:1 completion:^(NSDictionary * _Nullable tvJSON) {
                     if (token != self.requestToken) return;
-                    if (webURL) {
-                        if (completion) completion(webURL, @"YouTube Web + JSC");
+                    NSURL *u3 = [self extractBestVideoURLFromPlayerJSON:tvJSON audioRequired:audioRequired];
+                    if (u3) {
+                        if (completion) completion(u3, @"YouTube TV");
                         return;
                     }
-                    if (SGEnabled(SGKeyMVMirrors)) {
-                        [self resolveViaMirrorsForVideoID:videoId audioOnly:NO mirrorIndex:0 token:token completion:^(NSURL * _Nullable mirrorURL, NSString * _Nullable label, NSTimeInterval unused) {
-                            if (completion) completion(mirrorURL, label);
+                    [self fetchInnerTubePlayerForVideoID:videoId clientKind:4 completion:^(NSDictionary * _Nullable mwebJSON) {
+                        if (token != self.requestToken) return;
+                        NSURL *u4 = [self extractBestVideoURLFromPlayerJSON:mwebJSON audioRequired:audioRequired];
+                        if (u4) {
+                            if (completion) completion(u4, @"YouTube MWeb");
+                            return;
+                        }
+                        [self resolveViaWebAndJavaScriptCoreForVideoID:videoId
+                                                         audioRequired:audioRequired
+                                                             audioOnly:NO
+                                                            completion:^(NSURL * _Nullable webURL, NSTimeInterval unusedDur2) {
+                            if (token != self.requestToken) return;
+                            if (webURL) {
+                                if (completion) completion(webURL, @"YouTube Web + JSC");
+                                return;
+                            }
+                            if (SGEnabled(SGKeyMVMirrors)) {
+                                [self resolveViaMirrorsForVideoID:videoId audioOnly:NO mirrorIndex:0 token:token completion:^(NSURL * _Nullable mirrorURL, NSString * _Nullable label, NSTimeInterval unused) {
+                                    if (completion) completion(mirrorURL, label);
+                                }];
+                            } else {
+                                if (completion) completion(nil, nil);
+                            }
                         }];
-                    } else {
-                        if (completion) completion(nil, nil);
-                    }
+                    }];
                 }];
             }];
         }];
@@ -744,61 +1116,68 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
 
     NSDictionary *clientDict = nil;
-    NSDictionary *thirdParty = nil;
     if (kind == 0) {
         [req setValue:kIOSUserAgent forHTTPHeaderField:@"User-Agent"];
         [req setValue:@"5" forHTTPHeaderField:@"X-YouTube-Client-Name"];
-        [req setValue:@"19.45.4" forHTTPHeaderField:@"X-YouTube-Client-Version"];
+        [req setValue:@"20.10.4" forHTTPHeaderField:@"X-YouTube-Client-Version"];
         clientDict = @{
             @"clientName": @"IOS",
-            @"clientVersion": @"19.45.4",
+            @"clientVersion": @"20.10.4",
             @"deviceMake": @"Apple",
             @"deviceModel": @"iPhone16,2",
             @"osName": @"iPhone",
-            @"osVersion": @"18.1.0.22B83",
+            @"osVersion": @"18.3.2.22D82",
             @"hl": @"en",
             @"gl": @"US",
         };
     } else if (kind == 1) {
-        [req setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
-        [req setValue:@"85" forHTTPHeaderField:@"X-YouTube-Client-Name"];
-        [req setValue:@"2.0" forHTTPHeaderField:@"X-YouTube-Client-Version"];
+        [req setValue:@"Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/7.0 TV Safari/537.36" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"7" forHTTPHeaderField:@"X-YouTube-Client-Name"];
+        [req setValue:@"7.20250923.16.00" forHTTPHeaderField:@"X-YouTube-Client-Version"];
         clientDict = @{
-            @"clientName": @"TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            @"clientVersion": @"2.0",
+            @"clientName": @"TVHTML5",
+            @"clientVersion": @"7.20250923.16.00",
             @"hl": @"en",
             @"gl": @"US",
         };
-        thirdParty = @{ @"embedUrl": @"https://www.youtube.com" };
     } else if (kind == 2) {
         [req setValue:kAndroidVRUserAgent forHTTPHeaderField:@"User-Agent"];
         [req setValue:@"28" forHTTPHeaderField:@"X-YouTube-Client-Name"];
-        [req setValue:@"1.60.19" forHTTPHeaderField:@"X-YouTube-Client-Version"];
+        [req setValue:@"1.62.27" forHTTPHeaderField:@"X-YouTube-Client-Version"];
         clientDict = @{
             @"clientName": @"ANDROID_VR",
-            @"clientVersion": @"1.60.19",
+            @"clientVersion": @"1.62.27",
             @"deviceMake": @"Oculus",
             @"deviceModel": @"Quest 3",
             @"osName": @"Android",
             @"osVersion": @"12L",
+            @"androidSdkVersion": @32,
+            @"hl": @"en",
+            @"gl": @"US",
+        };
+    } else if (kind == 4) {
+        [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
+        [req setValue:@"2" forHTTPHeaderField:@"X-YouTube-Client-Name"];
+        [req setValue:kWebClientVersion forHTTPHeaderField:@"X-YouTube-Client-Version"];
+        clientDict = @{
+            @"clientName": @"MWEB",
+            @"clientVersion": kWebClientVersion,
             @"hl": @"en",
             @"gl": @"US",
         };
     } else {
         [req setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
         [req setValue:@"1" forHTTPHeaderField:@"X-YouTube-Client-Name"];
-        [req setValue:@"2.20241107.01.00" forHTTPHeaderField:@"X-YouTube-Client-Version"];
+        [req setValue:kWebClientVersion forHTTPHeaderField:@"X-YouTube-Client-Version"];
         clientDict = @{
             @"clientName": @"WEB",
-            @"clientVersion": @"2.20241107.01.00",
+            @"clientVersion": kWebClientVersion,
             @"hl": @"en",
             @"gl": @"US",
         };
     }
 
     NSMutableDictionary *context = [@{ @"client": clientDict } mutableCopy];
-    if (thirdParty) context[@"thirdParty"] = thirdParty;
-
     NSDictionary *body = @{
         @"context": context,
         @"videoId": videoId,
@@ -893,7 +1272,129 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     return nil;
 }
 
-#pragma mark - JavaScriptCore Web Cipher Solver
+#pragma mark - Watch Page HTML + JavaScriptCore Web Cipher Solver
+
+- (void)resolveViaWatchHTMLForVideoID:(NSString *)videoId
+                        audioRequired:(BOOL)audioRequired
+                            audioOnly:(BOOL)audioOnly
+                           completion:(void (^)(NSURL * _Nullable url, NSTimeInterval duration))completion {
+    NSString *watchStr = [NSString stringWithFormat:@"https://www.youtube.com/watch?v=%@&bpctr=9999999999&has_verified=1", videoId];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:watchStr]];
+    [req setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"en-US,en;q=0.9" forHTTPHeaderField:@"Accept-Language"];
+
+    [[self.session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (!data || err) {
+            if (completion) completion(nil, 0);
+            return;
+        }
+        NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!html.length) {
+            if (completion) completion(nil, 0);
+            return;
+        }
+        NSDictionary *playerJSON = nil;
+        NSRange marker = [html rangeOfString:@"var ytInitialPlayerResponse = "];
+        if (marker.location == NSNotFound) marker = [html rangeOfString:@"ytInitialPlayerResponse = "];
+        if (marker.location != NSNotFound) {
+            NSUInteger start = NSMaxRange(marker);
+            NSRange brace = [html rangeOfString:@"{" options:0 range:NSMakeRange(start, MIN(32, html.length - start))];
+            if (brace.location != NSNotFound) {
+                NSInteger depth = 0;
+                BOOL inStr = NO, esc = NO;
+                NSUInteger len = html.length, end = NSNotFound;
+                for (NSUInteger i = brace.location; i < len && (i - brace.location) < 600000; i++) {
+                    unichar c = [html characterAtIndex:i];
+                    if (esc) { esc = NO; continue; }
+                    if (c == '\\') { esc = YES; continue; }
+                    if (c == '"') { inStr = !inStr; continue; }
+                    if (inStr) continue;
+                    if (c == '{') depth++;
+                    else if (c == '}') {
+                        depth--;
+                        if (depth == 0) { end = i; break; }
+                    }
+                }
+                if (end != NSNotFound) {
+                    NSString *jsonStr = [html substringWithRange:NSMakeRange(brace.location, end - brace.location + 1)];
+                    id obj = [NSJSONSerialization JSONObjectWithData:[jsonStr dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                    if ([obj isKindOfClass:NSDictionary.class]) playerJSON = obj;
+                }
+            }
+        }
+        if (!playerJSON) {
+            if (completion) completion(nil, 0);
+            return;
+        }
+        NSTimeInterval dur = 0;
+        NSString *lenStr = [playerJSON valueForKeyPath:@"videoDetails.lengthSeconds"];
+        if ([lenStr isKindOfClass:NSString.class]) dur = lenStr.doubleValue;
+
+        NSURL *direct = audioOnly
+            ? [self extractBestAudioURLFromPlayerJSON:playerJSON outDuration:nil]
+            : [self extractBestVideoURLFromPlayerJSON:playerJSON audioRequired:audioRequired];
+        if (direct) {
+            if (completion) completion(direct, dur);
+            return;
+        }
+
+        // Check ciphered formats with base.js from the same HTML
+        NSString *cipherStr = [self extractBestCipherFromPlayerJSON:playerJSON audioRequired:audioRequired audioOnly:audioOnly];
+        if (!cipherStr.length) {
+            if (completion) completion(nil, dur);
+            return;
+        }
+        static NSRegularExpression *jsRegex;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            jsRegex = [NSRegularExpression regularExpressionWithPattern:@"\"(/s/player/[^\"']+/base\\.js)\"" options:0 error:nil];
+        });
+        NSTextCheckingResult *m = [jsRegex firstMatchInString:html options:0 range:NSMakeRange(0, html.length)];
+        if (!m || m.numberOfRanges < 2) {
+            if (completion) completion(nil, dur);
+            return;
+        }
+        NSString *fullJSURL = [@"https://www.youtube.com" stringByAppendingString:[html substringWithRange:[m rangeAtIndex:1]]];
+        NSString *cachedJS = nil;
+        @synchronized (self.playerJSMap) { cachedJS = self.playerJSMap[fullJSURL]; }
+        if (cachedJS.length) {
+            if (completion) completion([self decipherFormatString:cipherStr usingPlayerJS:cachedJS], dur);
+            return;
+        }
+        NSMutableURLRequest *jsReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:fullJSURL]];
+        [jsReq setValue:kWebUserAgent forHTTPHeaderField:@"User-Agent"];
+        [[self.session dataTaskWithRequest:jsReq completionHandler:^(NSData *jsData, NSURLResponse *jsResp, NSError *jsErr) {
+            NSString *js = (jsData && !jsErr) ? [[NSString alloc] initWithData:jsData encoding:NSUTF8StringEncoding] : nil;
+            if (js.length) {
+                @synchronized (self.playerJSMap) { self.playerJSMap[fullJSURL] = js; }
+            }
+            NSURL *deciphered = js.length ? [self decipherFormatString:cipherStr usingPlayerJS:js] : nil;
+            if (completion) completion(deciphered, dur);
+        }] resume];
+    }] resume];
+}
+
+- (nullable NSString *)extractBestCipherFromPlayerJSON:(NSDictionary *)json audioRequired:(BOOL)audioRequired audioOnly:(BOOL)audioOnly {
+    NSDictionary *streaming = [json[@"streamingData"] isKindOfClass:NSDictionary.class] ? json[@"streamingData"] : nil;
+    NSMutableArray *candidates = [NSMutableArray array];
+    if ([streaming[@"formats"] isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:streaming[@"formats"]];
+    if ([streaming[@"adaptiveFormats"] isKindOfClass:NSArray.class]) [candidates addObjectsFromArray:streaming[@"adaptiveFormats"]];
+    NSDictionary *targetFmt = nil;
+    for (id item in candidates) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSString *mime = [item[@"mimeType"] isKindOfClass:NSString.class] ? item[@"mimeType"] : @"";
+        NSString *cipher = [item[@"signatureCipher"] isKindOfClass:NSString.class]
+            ? item[@"signatureCipher"]
+            : ([item[@"cipher"] isKindOfClass:NSString.class] ? item[@"cipher"] : nil);
+        if (!cipher.length) continue;
+        if (audioOnly && [mime containsString:@"audio/mp4"]) { targetFmt = item; break; }
+        if (!audioOnly && [mime containsString:@"video/mp4"] && (!audioRequired || item[@"audioQuality"])) {
+            targetFmt = item;
+            if ([item[@"height"] integerValue] >= 720) break;
+        }
+    }
+    return targetFmt[@"signatureCipher"] ?: targetFmt[@"cipher"];
+}
 
 - (void)resolveViaWebAndJavaScriptCoreForVideoID:(NSString *)videoId
                                    audioRequired:(BOOL)audioRequired
@@ -1052,10 +1553,12 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
     NSTextCheckingResult *mHelper = [helperCallRegex firstMatchInString:fnBlock options:0 range:NSMakeRange(0, fnBlock.length)];
     if (!mHelper || mHelper.numberOfRanges < 2) return nil;
     NSString *helperName = [fnBlock substringWithRange:[mHelper rangeAtIndex:1]];
-    NSString *helperNeedle = [NSString stringWithFormat:@"var %@={", helperName];
-    NSRange hRange = [playerJS rangeOfString:helperNeedle];
-    if (hRange.location == NSNotFound) return nil;
-    NSString *helperBody = SGExtractBalancedBlock(playerJS, hRange.location + helperNeedle.length - 1);
+    NSString *escName = [NSRegularExpression escapedPatternForString:helperName];
+    NSString *helperPattern = [NSString stringWithFormat:@"(?:var|let|const)\\s+%@\\s*=\\s*\\{", escName];
+    NSRegularExpression *helperDeclRe = [NSRegularExpression regularExpressionWithPattern:helperPattern options:0 error:nil];
+    NSTextCheckingResult *hMatch = [helperDeclRe firstMatchInString:playerJS options:0 range:NSMakeRange(0, playerJS.length)];
+    if (!hMatch) return nil;
+    NSString *helperBody = SGExtractBalancedBlock(playerJS, NSMaxRange(hMatch.range) - 1);
     if (!helperBody.length) return nil;
 
     JSContext *ctx = [[JSContext alloc] init];
@@ -1176,38 +1679,45 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
         if (completion) completion(nil, 0);
         return;
     }
-    NSString *query = [NSString stringWithFormat:@"%@ %@ official audio", artistName ?: @"", trackName];
-    [self performInnerTubeSearchWithQuery:query
-                                    track:trackName
-                                   artist:artistName ?: @""
-                         expectedDuration:0
-                               completion:^(NSArray<SGMVCandidate *> *ranked) {
+    NSString *cleanTrack = SGCleanTrackTitleForSearch(trackName);
+    NSString *query = [NSString stringWithFormat:@"%@ %@ official audio", artistName ?: @"", cleanTrack];
+    [self performCombinedYouTubeSearchWithQuery:query
+                                          track:cleanTrack
+                                         artist:artistName ?: @""
+                               expectedDuration:0
+                                     completion:^(NSArray<SGMVCandidate *> *ranked) {
         SGMVCandidate *cand = ranked.firstObject;
         if (!cand.videoId.length) {
             if (completion) completion(nil, 0);
             return;
         }
-        [self fetchInnerTubePlayerForVideoID:cand.videoId clientKind:0 completion:^(NSDictionary * _Nullable json) {
+        [self fetchInnerTubePlayerForVideoID:cand.videoId clientKind:2 completion:^(NSDictionary * _Nullable vrJSON) {
             NSTimeInterval dur = cand.durationSeconds;
-            NSURL *u = [self extractBestAudioURLFromPlayerJSON:json outDuration:&dur];
+            NSURL *u = [self extractBestAudioURLFromPlayerJSON:vrJSON outDuration:&dur];
             if (u) {
                 if (completion) completion(u, dur);
                 return;
             }
-            [self fetchInnerTubePlayerForVideoID:cand.videoId clientKind:2 completion:^(NSDictionary * _Nullable vrJSON) {
+            [self fetchInnerTubePlayerForVideoID:cand.videoId clientKind:0 completion:^(NSDictionary * _Nullable iosJSON) {
                 NSTimeInterval dur2 = cand.durationSeconds;
-                NSURL *u2 = [self extractBestAudioURLFromPlayerJSON:vrJSON outDuration:&dur2];
+                NSURL *u2 = [self extractBestAudioURLFromPlayerJSON:iosJSON outDuration:&dur2];
                 if (u2) {
                     if (completion) completion(u2, dur2);
                     return;
                 }
-                [self resolveViaWebAndJavaScriptCoreForVideoID:cand.videoId audioRequired:YES audioOnly:YES completion:^(NSURL * _Nullable webAudio, NSTimeInterval dur3) {
-                    if (webAudio) {
-                        if (completion) completion(webAudio, dur3 > 0 ? dur3 : cand.durationSeconds);
+                [self resolveViaWatchHTMLForVideoID:cand.videoId audioRequired:YES audioOnly:YES completion:^(NSURL * _Nullable htmlAudio, NSTimeInterval durHtml) {
+                    if (htmlAudio) {
+                        if (completion) completion(htmlAudio, durHtml > 0 ? durHtml : cand.durationSeconds);
                         return;
                     }
-                    [self resolveViaMirrorsForVideoID:cand.videoId audioOnly:YES mirrorIndex:0 token:0 completion:^(NSURL * _Nullable mirrorAudio, NSString * _Nullable label, NSTimeInterval dur4) {
-                        if (completion) completion(mirrorAudio, dur4 > 0 ? dur4 : cand.durationSeconds);
+                    [self resolveViaWebAndJavaScriptCoreForVideoID:cand.videoId audioRequired:YES audioOnly:YES completion:^(NSURL * _Nullable webAudio, NSTimeInterval dur3) {
+                        if (webAudio) {
+                            if (completion) completion(webAudio, dur3 > 0 ? dur3 : cand.durationSeconds);
+                            return;
+                        }
+                        [self resolveViaMirrorsForVideoID:cand.videoId audioOnly:YES mirrorIndex:0 token:0 completion:^(NSURL * _Nullable mirrorAudio, NSString * _Nullable label, NSTimeInterval dur4) {
+                            if (completion) completion(mirrorAudio, dur4 > 0 ? dur4 : cand.durationSeconds);
+                        }];
                     }];
                 }];
             }];

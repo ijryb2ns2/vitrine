@@ -244,6 +244,9 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
         [_addBtn addTarget:self action:@selector(didTapAdd) forControlEvents:UIControlEventTouchUpInside];
         [_mixBtn addTarget:self action:@selector(didTapMix) forControlEvents:UIControlEventTouchUpInside];
         [_videoBtn addTarget:self action:@selector(didTapVideo) forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *videoLP = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(didLongPressVideo:)];
+        videoLP.minimumPressDuration = 0.45;
+        [_videoBtn addGestureRecognizer:videoLP];
         [_editBtn addTarget:self action:@selector(didTapEdit) forControlEvents:UIControlEventTouchUpInside];
         [_sortBtn addTarget:self action:@selector(didTapSort) forControlEvents:UIControlEventTouchUpInside];
 
@@ -271,7 +274,7 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
                                                                        usingBlock:^(NSNotification *n) {
             [weakSelf refreshStates];
         }];
-        _mvObserver = [[NSNotificationCenter defaultCenter] addObserverForName:SGMVManagerStatusDidChangeNotification
+        _mvObserver = [[NSNotificationCenter defaultCenter] addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
                                                                         object:nil
                                                                          queue:[NSOperationQueue mainQueue]
                                                                     usingBlock:^(NSNotification *n) {
@@ -314,12 +317,13 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 }
 
 - (void)refreshStates {
-    BOOL mixOn = [[SGMixStore sharedStore] isPlaylistMixEnabled:[self resolvedKey]];
+    NSString *key = [self resolvedKey];
+    BOOL mixOn = [[SGMixStore sharedStore] isPlaylistMixEnabled:key];
     _mixBtn.glowActive = mixOn;
 
     BOOL showVideo = [[SGMVManager sharedManager] isMVFeatureEnabled] && !SGHidden(SGKeyHidePlaylistVideo);
     _videoBtn.hidden = !showVideo;
-    _videoBtn.glowActive = showVideo && [[SGMVManager sharedManager] isVideoModeEnabled];
+    _videoBtn.glowActive = showVideo && [[SGMVManager sharedManager] isPlaylistVideoFilterEnabled:key];
     [self setNeedsLayout];
 }
 
@@ -364,9 +368,24 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
     if (self.onTapVideo) {
         self.onTapVideo();
     } else {
-        NSString *title = self.playlistTitle.length ? self.playlistTitle : SGMixResolvePlaylistTitleForView(self.pageView);
-        [SGMVPlaylistSheet presentFromPageView:self.pageView playlistTitle:title];
+        NSString *title = self.playlistTitle.length ? self.playlistTitle : (SGMixResolvePlaylistTitleForView(self.pageView) ?: @"Playlist");
+        NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:title];
+        BOOL active = [[SGMVManager sharedManager] togglePlaylistVideoFilter:key];
+        _videoBtn.glowActive = active;
+        if (active) {
+            SGPlaylistSnapshot *snap = [SGPlaylistTrackReader snapshotFromPageView:self.pageView playlistTitle:title];
+            for (SGMixTrack *t in snap.tracks) {
+                [[SGMVManager sharedManager] checkMVAvailabilityForTrack:t.title artist:t.artist completion:nil];
+            }
+        }
     }
+}
+
+- (void)didLongPressVideo:(UILongPressGestureRecognizer *)lp {
+    if (lp.state != UIGestureRecognizerStateBegan) return;
+    SGPlayFeedback(SGFeedbackGrab);
+    NSString *title = self.playlistTitle.length ? self.playlistTitle : SGMixResolvePlaylistTitleForView(self.pageView);
+    [SGMVPlaylistSheet presentFromPageView:self.pageView playlistTitle:title];
 }
 
 - (void)didTapEdit {
@@ -538,33 +557,70 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 @end
 
 @implementation SGCollectionMixWatcher {
-    id _observer;
+    id _mixObserver;
+    id _filterObserver;
+    id _availObserver;
+    BOOL _relayoutScheduled;
+}
+
+- (void)scheduleRelayout {
+    if (_relayoutScheduled) return;
+    _relayoutScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        s->_relayoutScheduled = NO;
+        [s applyRelayoutAnimated:YES];
+    });
+}
+
+- (void)applyRelayoutAnimated:(BOOL)animated {
+    UICollectionView *target = self.collectionView;
+    if (!target) return;
+    void (^work)(void) = ^{
+        [target.collectionViewLayout invalidateLayout];
+        for (UICollectionViewCell *c in target.visibleCells) {
+            [c setNeedsLayout];
+            [c layoutIfNeeded];
+        }
+    };
+    if (animated) [UIView animateWithDuration:0.22 animations:work];
+    else work();
 }
 
 - (instancetype)initWithCollectionView:(UICollectionView *)cv {
     if (self = [super init]) {
         _collectionView = cv;
         __weak typeof(self) weakSelf = self;
-        _observer = [[NSNotificationCenter defaultCenter] addObserverForName:SGMixPlaylistStateDidChangeNotification
-                                                                      object:nil
-                                                                       queue:[NSOperationQueue mainQueue]
-                                                                  usingBlock:^(NSNotification *n) {
-            UICollectionView *target = weakSelf.collectionView;
-            if (!target) return;
-            [UIView animateWithDuration:0.24 animations:^{
-                [target.collectionViewLayout invalidateLayout];
-                for (UICollectionViewCell *c in target.visibleCells) {
-                    [c setNeedsLayout];
-                    [c layoutIfNeeded];
-                }
-            }];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        _mixObserver = [nc addObserverForName:SGMixPlaylistStateDidChangeNotification
+                                       object:nil
+                                        queue:NSOperationQueue.mainQueue
+                                   usingBlock:^(NSNotification *n) {
+            [weakSelf applyRelayoutAnimated:YES];
+        }];
+        _filterObserver = [nc addObserverForName:SGMVManagerPlaylistFilterDidChangeNotification
+                                          object:nil
+                                           queue:NSOperationQueue.mainQueue
+                                      usingBlock:^(NSNotification *n) {
+            [weakSelf applyRelayoutAnimated:YES];
+        }];
+        _availObserver = [nc addObserverForName:SGMVManagerAvailabilityDidChangeNotification
+                                         object:nil
+                                          queue:NSOperationQueue.mainQueue
+                                     usingBlock:^(NSNotification *n) {
+            [weakSelf scheduleRelayout];
         }];
     }
     return self;
 }
 
 - (void)dealloc {
-    if (_observer) [[NSNotificationCenter defaultCenter] removeObserver:_observer];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (_mixObserver) [nc removeObserver:_mixObserver];
+    if (_filterObserver) [nc removeObserver:_filterObserver];
+    if (_availObserver) [nc removeObserver:_availObserver];
 }
 
 @end
@@ -592,12 +648,105 @@ static UIView *SGTrackRowInCell(UIView *cell) {
     return found;
 }
 
-static BOOL SGIsPlaylistMixOnForCell(UICollectionViewCell *cell, NSString * _Nullable titleHint, NSString * _Nullable *outTitle) {
+static UILabel *SGSubtitleLabelInCell(UIView *cell) {
+    __block UILabel *found = nil;
+    SGForEachView(cell, ^(UIView *v) {
+        if (found || ![v isKindOfClass:UILabel.class]) return;
+        if ([v.accessibilityIdentifier isEqualToString:@"Track.Row.Content.Subtitle"]) found = (UILabel *)v;
+    });
+    return found;
+}
+
+static char kMVSubOrigTextKey, kMVSubOrigAttrKey, kMVSubAppliedKey;
+
+static void SGUpdateMVSubtitleForCell(UICollectionViewCell *cell, SGMixTrack *curTrack) {
+    UILabel *subLabel = SGSubtitleLabelInCell(cell);
+    if (!subLabel) return;
+
+    NSString *curText = subLabel.text ?: @"";
+    NSString *lastApplied = objc_getAssociatedObject(subLabel, &kMVSubAppliedKey);
+    if (!lastApplied || ![curText isEqualToString:lastApplied]) {
+        // Fresh data bound by Spotify (or cell just dequeued/reused): capture clean original subtitle
+        objc_setAssociatedObject(subLabel, &kMVSubOrigTextKey, curText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(subLabel, &kMVSubOrigAttrKey, subLabel.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(subLabel, &kMVSubAppliedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        lastApplied = nil;
+    }
+
+    SGMVManager *mv = [SGMVManager sharedManager];
+    if (!curTrack || !curTrack.title.length || ![mv isMVFeatureEnabled]) {
+        if (lastApplied) {
+            NSAttributedString *origAttr = objc_getAssociatedObject(subLabel, &kMVSubOrigAttrKey);
+            NSString *origText = objc_getAssociatedObject(subLabel, &kMVSubOrigTextKey);
+            if (origAttr) subLabel.attributedText = origAttr;
+            else subLabel.text = origText;
+            objc_setAssociatedObject(subLabel, &kMVSubAppliedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
+        return;
+    }
+
+    SGMVAvailability avail = [mv availabilityForTrack:curTrack.title artist:curTrack.artist];
+    if (avail == SGMVAvailabilityUnknown) {
+        [mv checkMVAvailabilityForTrack:curTrack.title artist:curTrack.artist completion:nil];
+    }
+
+    NSString *origText = objc_getAssociatedObject(subLabel, &kMVSubOrigTextKey) ?: curText;
+    NSAttributedString *origAttr = objc_getAssociatedObject(subLabel, &kMVSubOrigAttrKey);
+    if (avail == SGMVAvailabilityAvailable) {
+        if ([origText containsString:@"Video •"] || [origText containsString:@"Video ·"]) return;
+        if (lastApplied && [curText isEqualToString:lastApplied]) return;
+
+        UIFont *font = subLabel.font ?: [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+        UIColor *subColor = subLabel.textColor ?: [UIColor colorWithWhite:0.70 alpha:1.0];
+        NSDictionary *attrs = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: subColor };
+        NSMutableAttributedString *outAttr = [NSMutableAttributedString new];
+
+        UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:MAX(10.0, font.pointSize) weight:UIImageSymbolWeightMedium];
+        UIImage *icon = [[UIImage systemImageNamed:@"play.rectangle" withConfiguration:symCfg]
+                         imageWithTintColor:subColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (icon) {
+            NSTextAttachment *att = [NSTextAttachment new];
+            att.image = icon;
+            CGSize isz = icon.size;
+            att.bounds = CGRectMake(0, round((font.capHeight - isz.height) * 0.5), isz.width, isz.height);
+            [outAttr appendAttributedString:[NSAttributedString attributedStringWithAttachment:att]];
+            [outAttr appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:attrs]];
+        }
+        [outAttr appendAttributedString:[[NSAttributedString alloc] initWithString:@"Video • " attributes:attrs]];
+        if (origAttr.length) [outAttr appendAttributedString:origAttr];
+        else if (origText.length) [outAttr appendAttributedString:[[NSAttributedString alloc] initWithString:origText attributes:attrs]];
+
+        objc_setAssociatedObject(subLabel, &kMVSubAppliedKey, [outAttr string], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        subLabel.attributedText = outAttr;
+    } else if (lastApplied) {
+        if (origAttr) subLabel.attributedText = origAttr;
+        else subLabel.text = origText;
+        objc_setAssociatedObject(subLabel, &kMVSubAppliedKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+}
+
+static NSString * _Nullable SGResolvedPlaylistKeyForCell(UICollectionViewCell *cell, NSString * _Nullable titleHint, NSString * _Nullable *outTitle) {
     NSString *title = titleHint.length ? titleHint : SGMixResolvePlaylistTitleForView(cell);
     if (outTitle) *outTitle = title;
-    if (!title.length) return NO;
-    NSString *key = [SGPlaylistTrackReader playlistKeyForTitle:title];
-    return [[SGMixStore sharedStore] isPlaylistMixEnabled:key];
+    if (!title.length) return nil;
+    return [SGPlaylistTrackReader playlistKeyForTitle:title];
+}
+
+static BOOL SGIsPlaylistMixOnForCell(UICollectionViewCell *cell, NSString * _Nullable titleHint, NSString * _Nullable *outTitle) {
+    NSString *key = SGResolvedPlaylistKeyForCell(cell, titleHint, outTitle);
+    return key.length > 0 && [[SGMixStore sharedStore] isPlaylistMixEnabled:key];
+}
+
+static BOOL SGIsPlaylistVideoFilteredOut(UICollectionViewCell *cell, NSString * _Nullable titleHint, SGMixTrack * _Nullable curTrack) {
+    if (!curTrack) return NO;
+    NSString *key = SGResolvedPlaylistKeyForCell(cell, titleHint, nil);
+    if (!key.length || ![[SGMVManager sharedManager] isPlaylistVideoFilterEnabled:key]) return NO;
+    SGMVAvailability avail = [[SGMVManager sharedManager] availabilityForTrack:curTrack.title artist:curTrack.artist];
+    if (avail == SGMVAvailabilityUnknown) {
+        [[SGMVManager sharedManager] checkMVAvailabilityForTrack:curTrack.title artist:curTrack.artist completion:nil];
+        return NO;
+    }
+    return (avail == SGMVAvailabilityUnavailable);
 }
 
 static SGMixTrack * _Nullable SGResolveNextTrackForCell(UICollectionViewCell *cell, UICollectionView *cv) {
@@ -634,6 +783,8 @@ CGFloat SGMixInlineAdjustedCellHeight(UICollectionViewCell *cell,
                                       NSString * _Nullable titleHint) {
     if (!cell) return baseHeight;
     if (!SGTrackRowInCell(cell)) return baseHeight;
+    SGMixTrack *curTrack = [SGPlaylistTrackReader trackFromCellView:cell];
+    if (SGIsPlaylistVideoFilteredOut(cell, titleHint, curTrack)) return 0.1;
     if (!SGIsPlaylistMixOnForCell(cell, titleHint, nil)) return baseHeight;
     return baseHeight + kInlineAccessoryHeight;
 }
@@ -645,16 +796,27 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
 
     UIView *row = SGTrackRowInCell(cell);
     SGMixInlineTrackAccessory *acc = objc_getAssociatedObject(cell, &kInlineAccessoryKey);
-
-    NSString *title = nil;
-    BOOL mixOn = (row != nil) && SGIsPlaylistMixOnForCell(cell, titleHint, &title);
-    if (!mixOn) {
+    if (!row) {
         if (acc) acc.hidden = YES;
         return;
     }
 
     SGMixTrack *curTrack = [SGPlaylistTrackReader trackFromCellView:cell];
-    if (!curTrack) {
+    SGUpdateMVSubtitleForCell(cell, curTrack);
+
+    if (SGIsPlaylistVideoFilteredOut(cell, titleHint, curTrack)) {
+        cell.hidden = YES;
+        cell.contentView.hidden = YES;
+        cell.clipsToBounds = YES;
+        if (acc) acc.hidden = YES;
+        return;
+    }
+    cell.hidden = NO;
+    cell.contentView.hidden = NO;
+
+    NSString *title = nil;
+    BOOL mixOn = SGIsPlaylistMixOnForCell(cell, titleHint, &title);
+    if (!mixOn || !curTrack) {
         if (acc) acc.hidden = YES;
         return;
     }
