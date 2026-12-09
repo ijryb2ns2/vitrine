@@ -1,8 +1,10 @@
 // The header's text and controls, the redesign's own. Laid out top down from where the content has to start
 // for its bottom to sit SGRHeaderInfoBottom above the view's.
 #import "Core/SGCore.h"
+#import "Shared/AutoMix/SGMixInlineComponents.h"
 #import "SGRHeaderInfo.h"
 #import "SGRActionRow.h"
+#import "SGRAccent.h"
 #import "SGRRestyle.h"
 #import "SGRTokens.h"
 
@@ -11,6 +13,7 @@ const CGFloat SGRHeaderInfoTitleRise = 56;
 
 // The text kSide in from the edges; Play at least kPlayWidth wide, the Music app's; the gaps between.
 static const CGFloat kSide = 20, kPlayWidth = 148, kRowSpacing = 16, kRowAbove = 16, kAboutAbove = 14;
+static const CGFloat kStudioAbove = 12, kStudioHeight = 38;
 
 static UILabel *infoLabel(UIView *parent, UIFont *font, UIColor *color, NSInteger lines, NSTextAlignment alignment) {
     UILabel *label = [UILabel new];
@@ -62,6 +65,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     UIImage *_titleImage;   // what the title's place is laid out for; the logo keeps its picture while it fades out
     SGRMirrorButton *_shuffle, *_trailing;
     SGRPlayCapsule *_play;
+    SGMixActionBar *_actionBar;
     __weak UIView *_creatorLink;
     // contentHeightForWidth:'s last answer, for _measuredWidth; a negative width is none. Cleared when the text or
     // the title picture changes, the only things it measures.
@@ -99,7 +103,33 @@ UIImageView *SGRCreatorPicture(UIView *root) {
         button.hidden = YES;
         [self addSubview:button];
     }
+
+    _actionBar = [[SGMixActionBar alloc] initWithFrame:CGRectZero];
+    _actionBar.hidden = YES;
+    [self addSubview:_actionBar];
     return self;
+}
+
+- (void)showPlaylistActionBarForPage:(UIView *)page
+                               title:(NSString *)title
+                               onAdd:(void (^)(void))onAdd
+                             onVideo:(void (^)(void))onVideo
+                              onEdit:(void (^)(void))onEdit
+                              onSort:(void (^)(void))onSort {
+    BOOL hideBar = (page == nil);
+    BOOL changed = (_actionBar.hidden != hideBar);
+    _actionBar.hidden = hideBar;
+    _actionBar.pageView = page;
+    _actionBar.playlistTitle = title;
+    _actionBar.onTapAdd = onAdd;
+    _actionBar.onTapVideo = onVideo;
+    _actionBar.onTapEdit = onEdit;
+    _actionBar.onTapSort = onSort;
+    [_actionBar refreshStates];
+    if (changed) {
+        _measuredWidth = -1;
+        [self setNeedsLayout];
+    }
 }
 
 // Touches only for the buttons and, where there is one, the creator line: the rest of the text lets a
@@ -280,6 +310,7 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     }
     if (previous) height += kRowAbove;
     height += SGRActionHeight;
+    if (!_actionBar.hidden) height += kStudioAbove + kStudioHeight;
     if (!_about.hidden) height += kAboutAbove + ceil([_about sizeThatFits:CGSizeMake(text, CGFLOAT_MAX)].height);
     _measuredWidth = width;
     _measuredHeight = height;
@@ -333,6 +364,12 @@ UIImageView *SGRCreatorPicture(UIView *root) {
     _shuffle.frame = CGRectMake(CGRectGetMinX(play) - kRowSpacing - side, y, side, side);
     _trailing.frame = CGRectMake(CGRectGetMaxX(play) + kRowSpacing, y, side, side);
     y += side;
+
+    if (!_actionBar.hidden) {
+        y += kStudioAbove;
+        _actionBar.frame = CGRectMake(0, y, width, kStudioHeight);
+        y += kStudioHeight;
+    }
 
     if (!_about.hidden) {
         y += kAboutAbove;

@@ -31,6 +31,8 @@
 // fire Spotify's own concealed controls, so every action, state and language stays Spotify's.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/AutoMix/SGAutoMixPlaylistSheet.h"
+#import "Shared/Player/SGMVPlaylistSheet.h"
 #import "Playlist.h"
 #import <objc/message.h>
 
@@ -436,6 +438,24 @@ static void showPlaylist(SGRHeaderInfo *info, UIView *block, UIView *root, id mo
     UIView *page = SGRPlaylistPageOf(root);
     SGRPinnedMore(page, &kPinnedMoreKey, SGRFindByIdentifier(block, @"Components.UI.ContextMenuButton*", &kMoreKey));
     SGRPlaylistTakeSort(page, SGRFindByIdentifier(root, @"Components.Header.UI.Toolbar.Button", &kSortKey));
+
+    NSString *plTitle = title.length ? title : @"Playlist";
+    __weak UIView *weakPage = page;
+    [info showPlaylistActionBarForPage:page
+                                 title:plTitle
+                                 onAdd:^{
+        if (!SGRPlaylistTriggerAdd(weakPage)) {
+            [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
+        }
+    } onVideo:^{
+        [SGMVPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
+    } onEdit:^{
+        [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
+    } onSort:^{
+        if (!SGRPlaylistTriggerSort(weakPage)) {
+            [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:plTitle];
+        }
+    }];
 
     static BOOL logged;
     if (!logged && info.window && (title || play)) {

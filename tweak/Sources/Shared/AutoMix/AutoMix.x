@@ -5,6 +5,7 @@
 #import "Shared/Player/PlayerState.h"
 #import "Shared/SpotifyPrefs/SpotifyPrefs.h"
 #import "AutoMix.h"
+#import "SGAutoMixDSP.h"
 
 @interface SPTCoreProductState : NSObject
 - (NSString *)stringForKey:(NSString *)key;
@@ -238,4 +239,7 @@ NSDictionary *SGAutoMixProbeCommand(NSDictionary *p, NSString **error) {
     %init;
     SGRequireClasses(@[@"SPTCoreProductState"]);
     if (SGFlag(SGKeyAutoMix, NO)) startProbe();
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[SGAutoMixDSP sharedDSP] startLiveMonitoring];
+    });
 }

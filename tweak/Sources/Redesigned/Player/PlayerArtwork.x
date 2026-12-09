@@ -4,16 +4,24 @@
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/PlayerSettings.h"
+#import "Shared/Player/SGVideoSwitchPill.h"
+#import "Shared/AutoMix/SGAutoMixModel.h"
 #import "Player.h"
 
 static const CGFloat kPausedScale = 0.84;
 static const CGFloat kCoverMinWidth = 200;
 
 static char kPlateKey;
-static char kMVButtonKey;
+static char kMVPillKey;
+static char kMVExpandKey;
+static char kDualCoverKey;
 static NSHashTable<UIView *> *sg_tilts;
 static NSMapTable<UIView *, UIView *> *sg_covers;
 static NSTimer *sg_mvSyncTimer;
+static id sg_mixAnimObserver;
+static UIImage *sg_cachedNextArt;
+static NSString *sg_cachedNextArtKey;
 
 static CGFloat currentScale(void) {
     SPTPlayerState *state = SGPlayerState();
@@ -25,7 +33,10 @@ static UIView *coverIn(UIView *tilt) {
     UIView *cover = [sg_covers objectForKey:tilt];
     if (cover.superview == tilt) return cover;
     for (UIView *sub in tilt.subviews) {
-        if (![sub isKindOfClass:SGRShadowPlate.class] && CGSizeEqualToSize(sub.bounds.size, tilt.bounds.size)) {
+        if (![sub isKindOfClass:SGRShadowPlate.class] && ![sub isKindOfClass:SGVideoSwitchPill.class]
+            && ![sub isKindOfClass:SGVideoExpandButton.class]
+            && ![sub isKindOfClass:SGDualCoverTransitionOverlay.class]
+            && CGSizeEqualToSize(sub.bounds.size, tilt.bounds.size)) {
             [sg_covers setObject:sub forKey:tilt];
             return sub;
         }
@@ -90,21 +101,29 @@ CGRect SGRPlayerArtworkAreaIn(UIView *host) {
     return CGRectNull;
 }
 
-static __weak UIView *sg_hiddenCover, *sg_hiddenPlate;
+static __weak UIView *sg_hiddenCover, *sg_hiddenPlate, *sg_hiddenPill, *sg_hiddenExpand;
 
 void SGRPlayerSetCoverHidden(BOOL hidden) {
     sg_hiddenCover.alpha = SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1;
     sg_hiddenPlate.alpha = 1;
-    sg_hiddenCover = sg_hiddenPlate = nil;
+    sg_hiddenPill.alpha = 1;
+    sg_hiddenExpand.alpha = 1;
+    sg_hiddenCover = sg_hiddenPlate = sg_hiddenPill = sg_hiddenExpand = nil;
     if (!hidden) return;
     UIView *tilt = showingTilt();
     UIView *cover = coverIn(tilt);
     if (!cover) return;
     UIView *plate = SGRShadowPlateIn(tilt, &kPlateKey);
+    UIView *pill = objc_getAssociatedObject(tilt, &kMVPillKey);
+    UIView *expand = objc_getAssociatedObject(tilt, &kMVExpandKey);
     cover.alpha = 0;
     plate.alpha = 0;
+    if (pill) pill.alpha = 0;
+    if (expand) expand.alpha = 0;
     sg_hiddenCover = cover;
     sg_hiddenPlate = plate;
+    sg_hiddenPill = pill;
+    sg_hiddenExpand = expand;
 }
 
 #pragma mark - the paused shrink
@@ -123,61 +142,89 @@ static void scaleEveryCover(BOOL animated) {
     else apply();
 }
 
-#pragma mark - External MV Toggle & Overlay
+#pragma mark - MV Switch Pill & Overlay
 
-static void updateMVButtonAppearance(UIButton *btn) {
-    BOOL isOn = [SGMVManager sharedManager].isVideoModeEnabled;
-    btn.tintColor = isOn ? [UIColor systemGreenColor] : [UIColor whiteColor];
-    btn.backgroundColor = isOn ? [[UIColor blackColor] colorWithAlphaComponent:0.75] : [[UIColor blackColor] colorWithAlphaComponent:0.45];
+static UIImage *snapshotCoverImage(UIView *cover) {
+    __block UIImage *found = nil;
+    SGForEachView(cover, ^(UIView *v) {
+        if (!found && [v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image) {
+            found = ((UIImageView *)v).image;
+        }
+    });
+    return found;
 }
-
-@interface SGRMVButtonHandler : NSObject
-+ (instancetype)shared;
-- (void)didTapMVButton:(UIButton *)sender;
-@end
-
-@implementation SGRMVButtonHandler
-+ (instancetype)shared {
-    static SGRMVButtonHandler *h;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ h = [SGRMVButtonHandler new]; });
-    return h;
-}
-- (void)didTapMVButton:(UIButton *)sender {
-    [[SGMVManager sharedManager] toggleVideoMode];
-    updateMVButtonAppearance(sender);
-    SGPlayFeedback(SGFeedbackGrab);
-}
-@end
 
 static void setupMVOverlayOn(UIView *tilt, UIView *cover) {
-    // Attach MV video layer onto the active cover
+    SGMVManager *mgr = [SGMVManager sharedManager];
     if (tilt == showingTilt() || showingTilt() == nil) {
-    [[SGMVManager sharedManager] attachToContainerView:cover];
-    [SGMVManager sharedManager].playerLayer.frame = cover.bounds;
-    [SGMVManager sharedManager].playerLayer.cornerRadius = SGRRadiusArtwork;
+        [mgr attachLayerToView:cover aspectFit:NO];
+        mgr.playerLayer.cornerRadius = SGRRadiusArtwork;
     }
-    // Create floating glass-style "MV" toggle button on tilt (outside cover tap gesture)
-    UIButton *mvBtn = objc_getAssociatedObject(tilt, &kMVButtonKey);
-    if (!mvBtn) {
-    mvBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
-    [mvBtn setImage:[UIImage systemImageNamed:@"video.fill" withConfiguration:cfg] forState:UIControlStateNormal];
-    [mvBtn setTitle:@" MV" forState:UIControlStateNormal];
-    mvBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    mvBtn.layer.cornerRadius = 16;
-    mvBtn.clipsToBounds = YES;
-    mvBtn.exclusiveTouch = YES;
-    [mvBtn addTarget:[SGRMVButtonHandler shared] action:@selector(didTapMVButton:) forControlEvents:UIControlEventTouchUpInside];
-    [tilt addSubview:mvBtn];
-    objc_setAssociatedObject(tilt, &kMVButtonKey, mvBtn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect coverFrame = cover.frame;
-    mvBtn.frame = CGRectMake(CGRectGetMaxX(coverFrame) - 78, CGRectGetMinY(coverFrame) + 12, 66, 32);
-    [tilt bringSubviewToFront:mvBtn];
-    updateMVButtonAppearance(mvBtn);
-}
 
+    SGDualCoverTransitionOverlay *dual = objc_getAssociatedObject(tilt, &kDualCoverKey);
+    if (!dual) {
+        dual = [[SGDualCoverTransitionOverlay alloc] initWithFrame:cover.frame];
+        objc_setAssociatedObject(tilt, &kDualCoverKey, dual, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    __weak UIView *weakTilt = tilt;
+    __weak UIView *weakCover = cover;
+    dual.onVisibilityChanged = ^(BOOL visible) {
+        UIView *t = weakTilt, *c = weakCover;
+        if (!t || !c || c == sg_hiddenCover) return;
+        UIView *plate = SGRShadowPlateIn(t, &kPlateKey);
+        UIView *pBtn = objc_getAssociatedObject(t, &kMVPillKey);
+        UIView *eBtn = objc_getAssociatedObject(t, &kMVExpandKey);
+        [UIView animateWithDuration:0.18 animations:^{
+            c.alpha = visible ? 0.0 : (SGRReduceMotion() && SGPlayerState().isPaused ? 0.75 : 1.0);
+            plate.alpha = visible ? 0.0 : 1.0;
+            if (pBtn && !pBtn.hidden) pBtn.alpha = visible ? 0.0 : 1.0;
+            if (eBtn && !eBtn.hidden) eBtn.alpha = visible ? 0.0 : 1.0;
+        }];
+    };
+    [dual attachToHostView:tilt coverFrame:cover.frame];
+
+    BOOL showPill = [mgr isMVFeatureEnabled] && !SGHidden(SGKeyHideVideoSwitch);
+    SGVideoSwitchPill *pill = objc_getAssociatedObject(tilt, &kMVPillKey);
+    SGVideoExpandButton *expand = objc_getAssociatedObject(tilt, &kMVExpandKey);
+    if (!showPill) {
+        pill.hidden = YES;
+        expand.hidden = YES;
+        return;
+    }
+
+    CGRect coverFrame = cover.frame;
+    BOOL padSized = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad || coverFrame.size.width >= 420.0);
+    CGFloat edgePad = padSized ? 16.0 : 12.0;
+
+    if (!pill) {
+        pill = [[SGVideoSwitchPill alloc] initWithFrame:CGRectZero];
+        [tilt addSubview:pill];
+        objc_setAssociatedObject(tilt, &kMVPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    pill.padSized = padSized;
+    pill.hidden = NO;
+    [pill refreshStateAnimated:NO];
+    CGSize sz = [pill intrinsicContentSize];
+    CGRect pFrame = CGRectMake(CGRectGetMinX(coverFrame) + edgePad,
+                               CGRectGetMaxY(coverFrame) - sz.height - edgePad,
+                               sz.width, sz.height);
+    if (!CGRectEqualToRect(pill.frame, pFrame)) pill.frame = pFrame;
+    [tilt bringSubviewToFront:pill];
+
+    if (!expand) {
+        expand = [[SGVideoExpandButton alloc] initWithFrame:CGRectZero];
+        [tilt addSubview:expand];
+        objc_setAssociatedObject(tilt, &kMVExpandKey, expand, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    expand.padSized = padSized;
+    [expand refreshStateAnimated:NO];
+    CGSize exSz = [expand intrinsicContentSize];
+    CGRect exFrame = CGRectMake(CGRectGetMaxX(coverFrame) - exSz.width - edgePad,
+                                CGRectGetMaxY(coverFrame) - exSz.height - edgePad,
+                                exSz.width, exSz.height);
+    if (!CGRectEqualToRect(expand.frame, exFrame)) expand.frame = exFrame;
+    [tilt bringSubviewToFront:expand];
+}
 
 #pragma mark - hold to play faster
 
@@ -287,12 +334,6 @@ static void watchHold(UIView *tilt) {
     CGPoint middle = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     if (!CGSizeEqualToSize(cover.bounds.size, bounds.size)) cover.bounds = (CGRect){cover.bounds.origin, bounds.size};
     if (!CGPointEqualToPoint(cover.center, middle)) cover.center = middle;
-    for (UIView *image in cover.subviews) {
-        if (![image isKindOfClass:[UIButton class]] && !CGRectEqualToRect(image.frame, cover.bounds)) {
-            image.bounds = image.bounds;
-            image.center = image.center;
-        }
-    }
 
     cover.layer.cornerRadius = SGRRadiusArtwork;
     cover.layer.cornerCurve = kCACornerCurveContinuous;
@@ -302,7 +343,6 @@ static void watchHold(UIView *tilt) {
     plate.center = cover.center;
     scaleCover(tilt, currentScale());
 
-    // Attach external MV layer and toggle button
     setupMVOverlayOn(tilt, cover);
 }
 %end
@@ -368,18 +408,33 @@ static UIView *coverOfImage(UIView *image) {
         scaleEveryCover(YES);
     }
 
-    // Fetch external MV when track changes
+    // Pre-fetch next track artwork for dual-cover AutoMix transitions
+    SPTPlayerTrack *next = nil;
+    for (id obj in state.future) {
+        if ([obj isKindOfClass:SPTPlayerTrack.class]) { next = (SPTPlayerTrack *)obj; break; }
+    }
+    NSURL *nextArtURL = SGPlayerArtworkURLFromMetadata(next.metadata);
+    if (!nextArtURL) {
+        sg_cachedNextArt = nil;
+        sg_cachedNextArtKey = nil;
+    } else if (![nextArtURL.absoluteString isEqualToString:sg_cachedNextArtKey]) {
+        sg_cachedNextArtKey = nextArtURL.absoluteString;
+        [[NSURLSession.sharedSession dataTaskWithURL:nextArtURL completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+            UIImage *img = data ? [UIImage imageWithData:data] : nil;
+            if (img) dispatch_async(dispatch_get_main_queue(), ^{ sg_cachedNextArt = img; });
+        }] resume];
+    }
+
     SPTPlayerTrack *track = state.track;
-    if (track.trackTitle.length > 0) {
+    if (track.trackTitle.length > 0 && [[SGMVManager sharedManager] isMVFeatureEnabled]) {
         NSString *artist = [track.artistName isKindOfClass:NSString.class] ? track.artistName : @"";
-        [[SGMVManager sharedManager] fetchMVForTrack:track.trackTitle artist:artist completion:^(BOOL hasVideo) {
+        [[SGMVManager sharedManager] fetchMVForTrack:track.trackTitle
+                                              artist:artist
+                                    expectedDuration:state.duration
+                                          completion:^(BOOL hasVideo) {
             UIView *tilt = showingTilt();
             UIView *cover = coverIn(tilt);
-            if (cover) {
-                [[SGMVManager sharedManager] attachToContainerView:cover];
-                UIButton *btn = objc_getAssociatedObject(tilt, &kMVButtonKey);
-                if (btn) btn.alpha = hasVideo ? 1.0 : 0.45;
-            }
+            if (cover) setupMVOverlayOn(tilt, cover);
         }];
     }
 }
@@ -396,13 +451,38 @@ static SGRPlayerArtworkWatcher *sg_artworkWatcher;
     sg_artworkWatcher = [SGRPlayerArtworkWatcher new];
     SGAddPlayerStateObserver(sg_artworkWatcher);
 
-    // Sync MV video timeline with Spotify playback every 0.4 seconds
-    sg_mvSyncTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
+    sg_mvSyncTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
         if (![SGMVManager sharedManager].isVideoModeEnabled) return;
         SPTPlayerState *state = SGPlayerState();
         if (!state) return;
         NSTimeInterval pos = [state respondsToSelector:@selector(position)] ? state.position : 0;
         [[SGMVManager sharedManager] syncWithPlaybackPosition:pos isPlaying:!state.isPaused];
     }];
-}
 
+    sg_mixAnimObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:SGAutoMixTransitionNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *tilt = showingTilt();
+            UIView *cover = coverIn(tilt);
+            if (!tilt || !cover) return;
+            SGDualCoverTransitionOverlay *dual = objc_getAssociatedObject(tilt, &kDualCoverKey);
+            if (!dual) return;
+            BOOL active = [note.userInfo[@"active"] boolValue];
+            if (active && SGFlag(SGKeyAutoMixDualCover, YES) && cover != sg_hiddenCover) {
+                double p = [note.userInfo[@"progress"] doubleValue];
+                BOOL inPhase = [note.userInfo[@"isIncomingPhase"] boolValue];
+                UIImage *curImg = snapshotCoverImage(cover);
+                [dual attachToHostView:tilt coverFrame:cover.frame];
+                [dual updateWithProgress:p
+                           outgoingImage:(inPhase ? nil : curImg)
+                           incomingImage:(inPhase ? (curImg ?: sg_cachedNextArt) : sg_cachedNextArt)
+                         isIncomingPhase:inPhase];
+            } else {
+                [dual hideAnimated:YES];
+            }
+        });
+    }];
+}

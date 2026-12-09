@@ -8,6 +8,7 @@
 // looks keep, so its pass looks for it there. It goes by alpha, not hidden, since it may sit in one of
 // Spotify's stacks (AGENTS.md), and takes no touches and says nothing to VoiceOver.
 #import "Core/SGCore.h"
+#import "Core/SGMVManager.h"
 #import "PlayerSettings.h"
 
 static NSString *const kSwitchIdentifier = @"nowplaying-npv-musicvideos-switch";
@@ -39,7 +40,7 @@ static UIView *switchIn(UIView *root, int depth) {
 %end
 
 %ctor {
-    if (!SGHidden(SGKeyHideVideoSwitch)) return;
+    if (!SGHidden(SGKeyHideVideoSwitch) && !SGEnabled(SGKeyMVEnabled)) return;
     %init;
     SGRequireClasses(@[@"_TtC20NowPlaying_ModesImpl20FloatingElementsUnit"]);
 }

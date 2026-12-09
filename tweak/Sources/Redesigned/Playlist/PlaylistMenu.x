@@ -29,7 +29,10 @@
 // cell closed up to nothing, which the page hands over as it lays out (SGRPlaylistTakeCuration) and which
 // is held from the page, so they are still there to fire once the list has scrolled past them.
 #import "Core/SGCore.h"
+#import "Core/SGMVManager.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/AutoMix/SGAutoMixPlaylistSheet.h"
+#import "Shared/Player/SGMVPlaylistSheet.h"
 #import "Playlist.h"
 
 NSString *const SGRPlaylistCurationIdentifier = @"PlaylistCuration.Row.CurationActionsToolbar";
@@ -153,6 +156,7 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 // by its table, so this only has to read as one of them.
 @interface SGRMenuRow : UIControl
 @property (nonatomic, weak) UIView *pill;
+@property (nonatomic, copy) void (^customAction)(void);
 @end
 
 @implementation SGRMenuRow {
@@ -213,19 +217,21 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 
 @interface SGRMenuBlock : UIView
 @property (nonatomic, weak) UIViewController *menu;
-- (void)showSort:(UIView *)sort mix:(UIView *)mix;
+- (void)showSort:(UIView *)sort mix:(UIView *)mix page:(UIView *)page;
 - (CGFloat)wantedHeight;
 @end
 
 @implementation SGRMenuBlock {
-    SGRMenuRow *_sort, *_mix;
+    SGRMenuRow *_sort, *_mix, *_mixStudio, *_playlistVideo;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if (!(self = [super initWithFrame:frame])) return nil;
     _sort = [[SGRMenuRow alloc] initWithFrame:CGRectZero];
     _mix = [[SGRMenuRow alloc] initWithFrame:CGRectZero];
-    for (SGRMenuRow *row in @[_sort, _mix]) {
+    _mixStudio = [[SGRMenuRow alloc] initWithFrame:CGRectZero];
+    _playlistVideo = [[SGRMenuRow alloc] initWithFrame:CGRectZero];
+    for (SGRMenuRow *row in @[_sort, _mix, _mixStudio, _playlistVideo]) {
         row.hidden = YES;
         [row addTarget:self action:@selector(sgr_rowTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:row];
@@ -236,26 +242,41 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 // The glyphs are the system's rather than Spotify's: Encore draws its own into a view of its own, and a
 // copy of one is a snapshot to keep right, where these two say the same thing on every build. The words
 // stay Spotify's, so the rows are in the app's language.
-- (void)showSort:(UIView *)sort mix:(UIView *)mix {
+- (void)showSort:(UIView *)sort mix:(UIView *)mix page:(UIView *)page {
     _sort.pill = sort;
     _mix.pill = mix;
     if (sort) [_sort showWord:pillWord(sort) symbol:@"arrow.up.arrow.down"];
     if (mix) [_mix showWord:pillWord(mix) symbol:@"slider.horizontal.3"];
     _sort.hidden = sort == nil;
     _mix.hidden = mix == nil;
+
+    __weak UIView *weakPage = page;
+    [_mixStudio showWord:@"Vitrine Mix Studio" symbol:@"waveform.path.ecg"];
+    _mixStudio.customAction = ^{
+        [SGAutoMixPlaylistSheet presentFromPageView:weakPage playlistTitle:nil];
+    };
+    _mixStudio.hidden = (page == nil);
+
+    BOOL mvEnabled = [[SGMVManager sharedManager] isMVFeatureEnabled];
+    [_playlistVideo showWord:@"Play Playlist MVs" symbol:@"play.rectangle.fill"];
+    _playlistVideo.customAction = ^{
+        [SGMVPlaylistSheet presentFromPageView:weakPage playlistTitle:nil];
+    };
+    _playlistVideo.hidden = (page == nil || !mvEnabled);
+
     [self setNeedsLayout];
 }
 
 - (CGFloat)wantedHeight {
     CGFloat height = 0;
-    for (SGRMenuRow *row in @[_sort, _mix]) height += row.hidden ? 0 : kRowHeight;
+    for (SGRMenuRow *row in @[_sort, _mix, _mixStudio, _playlistVideo]) height += row.hidden ? 0 : kRowHeight;
     return height;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat y = 0;
-    for (SGRMenuRow *row in @[_sort, _mix]) {
+    for (SGRMenuRow *row in @[_sort, _mix, _mixStudio, _playlistVideo]) {
         if (row.hidden) continue;
         row.frame = CGRectMake(0, y, self.bounds.size.width, kRowHeight);
         y += kRowHeight;
@@ -267,8 +288,13 @@ void SGRPlaylistTakeCuration(UIView *cell) {
 // this one.
 - (void)sgr_rowTapped:(SGRMenuRow *)row {
     UIView *pill = row.pill;
+    void (^custom)(void) = [row.customAction copy];
     UIViewController *menu = self.menu;
     void (^fire)(void) = ^{
+        if (custom) {
+            custom();
+            return;
+        }
         SGRActivate(pill);
         static BOOL logged;
         if (!logged) {
@@ -312,6 +338,37 @@ static UIView *curationIn(UIView *page) {
     return found;
 }
 
+BOOL SGRPlaylistTriggerSort(UIView *page) {
+    if (!page) return NO;
+    UIView *sort = objc_getAssociatedObject(page, &kSortKey);
+    if (!sort) {
+        UIView *mix = nil;
+        pillsIn(curationIn(page), &sort, &mix);
+    }
+    if (!sort) return NO;
+    SGRActivate(sort);
+    return YES;
+}
+
+BOOL SGRPlaylistTriggerAdd(UIView *page) {
+    if (!page) return NO;
+    UIView *toolbar = curationIn(page);
+    if (!toolbar) return NO;
+    __block UIView *addPill = nil;
+    SGForEachView(toolbar, ^(UIView *v) {
+        if (addPill) return;
+        NSString *ident = v.accessibilityIdentifier;
+        if (!ident.length || [ident isEqualToString:SGRPlaylistCurationIdentifier]) return;
+        NSString *glyph = pillGlyph(v).lowercaseString ?: @"";
+        if ([ident.lowercaseString containsString:@"add"] || [glyph containsString:@"plus"]) {
+            addPill = v;
+        }
+    });
+    if (!addPill) return NO;
+    SGRActivate(addPill);
+    return YES;
+}
+
 // The page this sheet belongs to, decided once and only from the ⋯ that opened it. What the page has to
 // show is decided pass by pass below, never here: a sheet turned down because the page was not ready yet
 // would stay turned down for as long as it was open.
@@ -353,7 +410,7 @@ static void install(UIViewController *menu) {
     UIView *sort = nil, *mix = nil;
     pillsIn(curationIn(page), &sort, &mix);
     sort = objc_getAssociatedObject(page, &kSortKey) ?: sort;
-    [block showSort:sort mix:mix];
+    [block showSort:sort mix:mix page:page];
     // Nothing to show yet is not an answer: the page fills in as it lays out, and the next pass is asked
     // again rather than the sheet being written off.
     CGFloat height = [block wantedHeight];

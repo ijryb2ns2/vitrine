@@ -130,7 +130,12 @@ static atomic_bool sg_engaged;
 static pthread_mutex_t sg_buildLock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic(SGPlayerStage) sg_stage;
 static _Atomic(SGPlayerSourceSelector) sg_sourceSelector;
+static _Atomic(SGPlayerMixProcessor) sg_mixProcessor;
 static atomic_uint_fast64_t sg_sourceEpoch = 1;
+
+void SGPlayerSetMixProcessor(SGPlayerMixProcessor _Nullable processor) {
+    atomic_store_explicit(&sg_mixProcessor, processor, memory_order_release);
+}
 
 uint64_t SGPlayerSourceEpoch(void) { return atomic_load(&sg_sourceEpoch); }
 void SGPlayerInvalidateSource(void) { atomic_fetch_add(&sg_sourceEpoch, 1); }
@@ -523,6 +528,45 @@ static void applyGain(Format *hardware, AudioUnitRenderActionFlags *flags, UInt3
     }
 }
 
+static float sg_mixScratch[kSGTimePitchMaxChannels][kSGTimePitchMaxFrames];
+
+static void applyMixProcessor(Format *hardware, AudioUnitRenderActionFlags *flags, UInt32 frames, AudioBufferList *data) {
+    SGPlayerMixProcessor processor = atomic_load_explicit(&sg_mixProcessor, memory_order_acquire);
+    if (!processor || (*flags & kAudioUnitRenderAction_OutputIsSilence)) return;
+    UInt32 formatFlags = atomic_load_explicit(&hardware->flags, memory_order_relaxed);
+    UInt32 bytes = atomic_load_explicit(&hardware->bytes, memory_order_relaxed);
+    UInt32 channels = atomic_load_explicit(&hardware->channels, memory_order_relaxed);
+    double rate = rateOf(hardware);
+    BOOL isFloat = (formatFlags & kAudioFormatFlagIsFloat) != 0;
+    BOOL split = (formatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+    UInt32 fraction = (formatFlags & kLinearPCMFormatFlagsSampleFractionMask) >> kLinearPCMFormatFlagsSampleFractionShift;
+    if (rate <= 0 || channels == 0 || channels > kSGTimePitchMaxChannels || frames > kSGTimePitchMaxFrames || (bytes != 2 && bytes != 4)) return;
+    if (split ? data->mNumberBuffers != channels : data->mNumberBuffers != 1 || data->mBuffers[0].mNumberChannels != channels) return;
+    for (UInt32 b = 0; b < data->mNumberBuffers; b++) {
+        if (!data->mBuffers[b].mData || data->mBuffers[b].mDataByteSize < frames * bytes * (split ? 1 : channels)) return;
+    }
+
+    float *lanes[kSGTimePitchMaxChannels];
+    BOOL direct = split && isFloat && bytes == 4;
+    for (UInt32 c = 0; c < channels; c++) {
+        if (direct) {
+            lanes[c] = data->mBuffers[c].mData;
+        } else {
+            lanes[c] = sg_mixScratch[c];
+            const void *source = data->mBuffers[split ? c : 0].mData;
+            for (UInt32 i = 0; i < frames; i++) {
+                lanes[c][i] = readSample(source, split ? i : i * channels + c, bytes, isFloat, fraction);
+            }
+        }
+    }
+    processor(rate, channels, frames, lanes);
+    if (direct) return;
+    for (UInt32 c = 0; c < channels; c++) {
+        void *target = data->mBuffers[split ? c : 0].mData;
+        for (UInt32 i = 0; i < frames; i++) writeSample(target, split ? i : i * channels + c, lanes[c][i], bytes, isFloat, fraction);
+    }
+}
+
 // On every started output, `refCon` its Output: notes when it has sound, and shifts the pitch on the music's
 // when it is not fed by the callback.
 static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *timestamp, UInt32 bus,
@@ -532,6 +576,7 @@ static OSStatus rendered(void *refCon, AudioUnitRenderActionFlags *flags, const 
     BOOL sourceMetered = atomic_load(&sg_sourceSelector) && atomic_load(&output->taken) && output == music();
     if (!sourceMetered && hasSound(&output->hardware, *flags, data)) atomic_store_explicit(&output->loudAt, mach_absolute_time(), memory_order_relaxed);
     if (output != music()) return noErr;
+    applyMixProcessor(&output->hardware, flags, frames, data);
     applyGain(&output->hardware, flags, frames, data);
     if (atomic_load(&output->taken) || !atomic_load(&sg_engaged)) return noErr;
     atomic_store(&output->busy, true);

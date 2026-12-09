@@ -23,6 +23,7 @@
 // only the row below is a row.
 #import "Core/SGCore.h"
 #import "Redesigned/Kit/SGRKit.h"
+#import "Shared/AutoMix/SGMixInlineComponents.h"
 #import "Playlist.h"
 
 // Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
@@ -127,16 +128,28 @@ static BOOL applyRow(UIView *cell) {
     if (!SGRPlaylistHeaderOf(cell)) return;
     SGRClearCellPaint(cell);
     // A track row is not the curation row, so only the other cells are searched for its toolbar.
-    if (!applyRow(cell)) SGRPlaylistTakeCuration(cell);
+    if (applyRow(cell)) {
+        SGMixInlineLayoutCell((UICollectionViewCell *)self, nil);
+        applyRow(cell);
+    } else {
+        SGMixInlineLayoutCell((UICollectionViewCell *)self, nil);
+        SGRPlaylistTakeCuration(cell);
+    }
 }
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
-    if (!SGRFindByIdentifier((UIView *)self, SGRPlaylistCurationIdentifier, &kToolbarKey)) return result;
-    result.size = CGSizeMake(result.size.width, 0);
-    ((UIView *)self).clipsToBounds = YES;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ SGLog(@"redesign playlist: curation pills asked for a height, answered 0"); });
+    if (SGRFindByIdentifier((UIView *)self, SGRPlaylistCurationIdentifier, &kToolbarKey)) {
+        result.size = CGSizeMake(result.size.width, 0);
+        ((UIView *)self).clipsToBounds = YES;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ SGLog(@"redesign playlist: curation pills asked for a height, answered 0"); });
+        return result;
+    }
+    if (SGRPlaylistHeaderOf((UIView *)self)) {
+        result.size = CGSizeMake(result.size.width,
+                                 SGMixInlineAdjustedCellHeight((UICollectionViewCell *)self, result.size.height, nil));
+    }
     return result;
 }
 %end
