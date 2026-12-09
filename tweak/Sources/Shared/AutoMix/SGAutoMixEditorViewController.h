@@ -16,4 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+// Opens the dual-waveform AutoMix DJ panel for the active player track -> actual next track (used in ⋯ menu).
+void SGPresentLiveAutoMixEditor(void);
+NSString * _Nullable SGCurrentAutoMixSubtitle(void);
+
 NS_ASSUME_NONNULL_END

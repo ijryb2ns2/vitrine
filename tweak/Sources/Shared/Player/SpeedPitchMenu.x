@@ -34,6 +34,7 @@
 #import "Core/SGCore.h"
 #import "Settings/SGPageStyle.h"
 #import "Shared/AudioEffects/AudioEffects.h"
+#import "Shared/AutoMix/SGAutoMixEditorViewController.h"
 #import "Shared/Haptics/Haptics.h"
 #import "SpeedPitch.h"
 
@@ -114,6 +115,9 @@ static char kBlockKey, kDecidedKey, kWatchedKey, kShownAtKey, kRowsInKey;
     UIImageView *_animatedIcon;
     UILabel *_animatedName;
     UISwitch *_animated;
+    UIControl *_automixRow;
+    UIImageView *_automixIcon, *_automixChevron;
+    UILabel *_automixName, *_automixSub;
     float _shownSpeed, _shownPitch, _shownReverb;
     NSTimeInterval _speedSentAt;
     BOOL _speedPending;
@@ -261,13 +265,32 @@ static void placeTick(UISlider *slider) {
         [self addSubview:_animatedRow];
     }
 
+    _automixRow = [UIControl new];
+    [_automixRow addTarget:self action:@selector(openAutoMixEditor) forControlEvents:UIControlEventTouchUpInside];
+    _automixRow.isAccessibilityElement = YES;
+    _automixRow.accessibilityTraits = UIAccessibilityTraitButton;
+    _automixIcon = [[UIImageView alloc] initWithImage:paintedSymbol(@"waveform.path.ecg", 19, UIImageSymbolWeightRegular, secondary())];
+    _automixIcon.contentMode = UIViewContentModeCenter;
+    _automixName = makeLabel(font(UIFontTextStyleBody, UIFontWeightRegular, UIContentSizeCategoryExtraLarge), primary());
+    _automixName.text = @"AutoMix Waveform DJ";
+    _automixSub = makeLabel(monospacedDigits(font(UIFontTextStyleSubheadline, UIFontWeightRegular, UIContentSizeCategoryExtraLarge)), secondary());
+    _automixSub.textAlignment = NSTextAlignmentRight;
+    _automixChevron = [[UIImageView alloc] initWithImage:paintedSymbol(@"chevron.right", 13, UIImageSymbolWeightSemibold, secondary())];
+    _automixChevron.contentMode = UIViewContentModeCenter;
+    for (UIView *view in @[_automixIcon, _automixName, _automixSub, _automixChevron]) {
+        view.userInteractionEnabled = NO;
+        [_automixRow addSubview:view];
+    }
+    [self addSubview:_automixRow];
+
     [self refresh];
     return self;
 }
 
 + (CGFloat)heightOpen:(BOOL)open {
     return kRowHeight + (open ? 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom : 0)
-         + (SGPlayerMenuOffersAnimatedArtwork() ? kRowHeight : 0);
+         + (SGPlayerMenuOffersAnimatedArtwork() ? kRowHeight : 0)
+         + kRowHeight;
 }
 
 // Set after init, which drew the values for the sheet's closed block: drawn again open.
@@ -312,6 +335,17 @@ static void placeTick(UISlider *slider) {
     toggle = [_animated sizeThatFits:CGSizeZero];
     _animated.frame = CGRectMake(width - side - toggle.width, (kRowHeight - toggle.height) / 2, toggle.width, toggle.height);
     _animatedName.frame = CGRectMake(titleX, 0, MAX(0, CGRectGetMinX(_animated.frame) - kGrid - titleX), kRowHeight);
+
+    _automixRow.hidden = self.panelOnly;
+    CGFloat automixY = (sg_open ? CGRectGetMaxY(_panel.frame) : kRowHeight) + (SGPlayerMenuOffersAnimatedArtwork() ? kRowHeight : 0);
+    _automixRow.frame = CGRectMake(0, automixY, width, kRowHeight);
+    _automixIcon.frame = _icon.frame;
+    _automixChevron.frame = CGRectMake(width - side - 20, (kRowHeight - 20) / 2, 20, 20);
+    CGFloat amTitleW = MIN([_automixName sizeThatFits:CGSizeMake(CGFLOAT_MAX, kRowHeight)].width, CGRectGetMinX(_automixChevron.frame) - titleX - kGrid);
+    _automixName.frame = CGRectMake(titleX, 0, amTitleW, kRowHeight);
+    CGFloat amSubX = CGRectGetMaxX(_automixName.frame) + kGrid;
+    _automixSub.frame = CGRectMake(amSubX, 0, MAX(0, CGRectGetMinX(_automixChevron.frame) - kGrid - amSubX), kRowHeight);
+    _automixSub.text = SGCurrentAutoMixSubtitle();
 }
 
 #pragma mark state
@@ -497,6 +531,21 @@ static NSString *pitchText(float pitch) {
 - (void)animatedChanged {
     SGPlayerMenuSetAnimatedArtwork(_animated.on);
     SGPlayFeedback(SGFeedbackDetent);
+}
+
+- (void)openAutoMixEditor {
+    SGPlayFeedback(SGFeedbackToggle);
+    UIViewController *host = nil;
+    for (UIResponder *r = self.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) { host = (UIViewController *)r; break; }
+    }
+    if (host.presentingViewController) {
+        [host.presentingViewController dismissViewControllerAnimated:YES completion:^{
+            SGPresentLiveAutoMixEditor();
+        }];
+    } else {
+        SGPresentLiveAutoMixEditor();
+    }
 }
 
 - (void)followsChanged {

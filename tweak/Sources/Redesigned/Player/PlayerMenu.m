@@ -13,6 +13,7 @@
 // The item says under its name what is not as Spotify plays it, so the menu reads as a settings summary.
 #import "Core/SGCore.h"
 #import "Redesigned/ContextMenu/ContextMenu.h"
+#import "Shared/AutoMix/SGAutoMixEditorViewController.h"
 #import "Shared/Player/PlayerState.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/Lyrics/Lyrics.h"
@@ -202,8 +203,16 @@ static UIAction *lyricsSourceItem(void) {
     return open;
 }
 
+static UIAction *automixMenu(void) {
+    UIAction *open = [UIAction actionWithTitle:@"AutoMix Waveform DJ" image:symbol(@"waveform.path.ecg") identifier:nil
+                                       handler:^(UIAction *action) { SGPresentLiveAutoMixEditor(); }];
+    open.subtitle = SGCurrentAutoMixSubtitle();
+    return open;
+}
+
 static NSArray<UIMenuElement *> *playerItems(void) {
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:soundMenu()];
+    [items addObject:automixMenu()];
     if (SGPlayerMenuOffersAnimatedArtwork()) {
         // Buttons named for what they do, not checkmarks: the HIG's changeable label for a toggled item.
         NSArray<NSArray *> *backgrounds = @[

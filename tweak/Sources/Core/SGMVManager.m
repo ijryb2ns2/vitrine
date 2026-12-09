@@ -77,6 +77,19 @@ static NSString *SGNormalizeTokenString(NSString *raw) {
     return [kept componentsJoinedByString:@" "];
 }
 
+static NSString *SGPrimaryArtistForMV(NSString *raw) {
+    if (!raw.length) return @"";
+    static NSRegularExpression *sep;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sep = [NSRegularExpression regularExpressionWithPattern:@"\\s*(?:,|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\band\\b|\\bx\\b)\\s*"
+                                                       options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSRange r = [sep rangeOfFirstMatchInString:raw options:0 range:NSMakeRange(0, raw.length)];
+    NSString *first = (r.location != NSNotFound && r.location > 0) ? [raw substringToIndex:r.location] : raw;
+    return [first stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
 static BOOL SGTokenMatches(NSString *haystack, NSString *token) {
     if (!token.length || !haystack.length) return NO;
     // Allow 1-char CJK tokens while requiring >= 2 chars for ASCII words to reduce false hits.
@@ -128,7 +141,13 @@ static NSInteger SGScoreMVCandidate(SGMVCandidate *cand,
         score += 75;
         officialFlag = YES;
     }
-    if (artistNorm.length && [chanNorm containsString:artistNorm]) {
+    BOOL chanMatchesArtist = (artistNorm.length && [chanNorm containsString:artistNorm]);
+    if (!chanMatchesArtist) {
+        for (NSString *w in artistWords) {
+            if (w.length >= 3 && [chanNorm containsString:w]) { chanMatchesArtist = YES; break; }
+        }
+    }
+    if (chanMatchesArtist) {
         score += 50;
         officialFlag = YES;
     }
@@ -412,13 +431,15 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
 
     NSString *cleanTrack = SGCleanTrackTitleForSearch(trackName);
     NSString *safeArtist = artistName ?: @"";
+    NSString *searchArtist = SGPrimaryArtistForMV(safeArtist);
+    if (!searchArtist.length) searchArtist = safeArtist;
     __weak typeof(self) weakSelf = self;
     dispatch_async(self.availQueue, ^{
         typeof(self) s = weakSelf;
         if (!s) return;
         dispatch_semaphore_wait(s.availConcurrencySem, DISPATCH_TIME_FOREVER);
 
-        NSString *q1 = [NSString stringWithFormat:@"%@ %@ official music video", safeArtist, cleanTrack];
+        NSString *q1 = [NSString stringWithFormat:@"%@ %@ official music video", searchArtist, cleanTrack];
         [s performInnerTubeSearchWithQuery:q1 track:cleanTrack artist:safeArtist expectedDuration:0 completion:^(NSArray<SGMVCandidate *> *ranked) {
             BOOL hit = (ranked.firstObject && ranked.firstObject.score >= 10);
             if (hit) {
@@ -427,7 +448,7 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                 return;
             }
             // Fallback: check YouTube HTML /results or broad query + iTunes musicVideo search
-            NSString *q2 = [NSString stringWithFormat:@"%@ %@", safeArtist, cleanTrack];
+            NSString *q2 = [NSString stringWithFormat:@"%@ %@", searchArtist, cleanTrack];
             [s performYouTubeWebResultsFallbackWithQuery:q2 track:cleanTrack artist:safeArtist expectedDuration:0 completion:^(NSArray<SGMVCandidate *> *webRanked) {
                 BOOL webHit = NO;
                 for (SGMVCandidate *c in webRanked) {
@@ -438,7 +459,7 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                     [s recordAvailability:YES forKey:key];
                     return;
                 }
-                [s checkITunesMusicVideoExistsForTrack:cleanTrack artist:safeArtist completion:^(BOOL itunesHit) {
+                [s checkITunesMusicVideoExistsForTrack:cleanTrack artist:searchArtist completion:^(BOOL itunesHit) {
                     dispatch_semaphore_signal(s.availConcurrencySem);
                     [s recordAvailability:itunesHit forKey:key];
                 }];
@@ -620,10 +641,12 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                           token:(NSUInteger)token
                      completion:(nullable void (^)(BOOL hasVideo))completion {
     NSString *cleanTrack = SGCleanTrackTitleForSearch(track);
+    NSString *searchArtist = SGPrimaryArtistForMV(artist);
+    if (!searchArtist.length) searchArtist = artist ?: @"";
     BOOL officialOnly = SGEnabled(SGKeyMVOfficialOnly);
     NSString *query1 = officialOnly
-        ? [NSString stringWithFormat:@"%@ %@ official music video", artist, cleanTrack]
-        : [NSString stringWithFormat:@"%@ %@ music video", artist, cleanTrack];
+        ? [NSString stringWithFormat:@"%@ %@ official music video", searchArtist, cleanTrack]
+        : [NSString stringWithFormat:@"%@ %@ music video", searchArtist, cleanTrack];
 
     [self performCombinedYouTubeSearchWithQuery:query1
                                           track:cleanTrack
@@ -636,7 +659,7 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
             return;
         }
         // Broad fallback without "official music video" so tracks titled just "Artist - Title" or visualizers match!
-        NSString *broadQuery = [NSString stringWithFormat:@"%@ %@", artist, cleanTrack];
+        NSString *broadQuery = [NSString stringWithFormat:@"%@ %@", searchArtist, cleanTrack];
         [self performCombinedYouTubeSearchWithQuery:broadQuery
                                               track:cleanTrack
                                              artist:artist
@@ -648,9 +671,9 @@ static NSDictionary<NSString *, NSString *> *SGParseFormQuery(NSString *query) {
                 return;
             }
             if (SGEnabled(SGKeyMVMirrors)) {
-                [self searchPipedMirrorsForQuery:query1 track:cleanTrack artist:artist expectedDuration:duration index:0 token:token completion:completion];
+                [self searchPipedMirrorsForQuery:query1 track:cleanTrack artist:searchArtist expectedDuration:duration index:0 token:token completion:completion];
             } else {
-                [self fallbackToITunesMVForTrack:cleanTrack artist:artist token:token completion:completion];
+                [self fallbackToITunesMVForTrack:cleanTrack artist:searchArtist token:token completion:completion];
             }
         }];
     }];

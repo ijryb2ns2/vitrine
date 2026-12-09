@@ -24,6 +24,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
+#import "Settings/SGPageStyle.h"
 #import "Redesigned/Kit/SGRKit.h"
 #import "Shared/Player/SpeedPitch.h"
 #import "Shared/AlbumQueue/AlbumQueue.h"
@@ -62,9 +63,9 @@ static BOOL sg_redirecting;
 // without case) and that row's item number, the accessibility identifier of its Encore ListRow on 9.1.78. The
 // number is matched first, so a sheet in another language still finds them; the title is the fallback.
 static NSArray<NSArray<NSString *> *> *quickItems(void) {
-    return @[@[@"Share", @"square.and.arrow.up", @"share", @"9"],
-             @[@"Add to Playlist", @"text.badge.plus", @"add to playlist", @"19"],
-             @[@"Add to Queue", @"text.line.last.and.arrowtriangle.forward", @"add to queue", @"11"]];
+    return @[@[@"Share", @"square.and.arrow.up", @"share", @"9", @"分享"],
+             @[@"Add to Playlist", @"text.badge.plus", @"add to playlist", @"19", @"加入歌單", @"加入播放清單", @"新增至歌單", @"新增至播放清單", @"添加到歌单", @"加入至歌單"],
+             @[@"Add to Queue", @"text.line.last.and.arrowtriangle.forward", @"add to queue", @"11", @"加入列隊", @"加入佇列", @"加入播放佇列", @"加入待播清單", @"新增至佇列", @"添加到队列"]];
 }
 
 // Which quick items (their rows' titles) the last sheet of each kind had.
@@ -206,24 +207,38 @@ static NSString *fireControl(UIControl *control) {
 // Picks the row as a tap would; a row that answers to no delegate is tapped through the first control in it.
 // Only the cells on screen exist, so a row further down is scrolled to first (the table is hidden).
 static void selectRow(UITableView *table, NSIndexPath *path) {
-    id<UITableViewDelegate> delegate = table.delegate;
-    if ([delegate respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) path = [delegate tableView:table willSelectRowAtIndexPath:path];
-    if (!path) return;
-    if ([delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
-        [table selectRowAtIndexPath:path animated:NO scrollPosition:UITableViewScrollPositionNone];
-        [delegate tableView:table didSelectRowAtIndexPath:path];
-        return;
-    }
+    if (!table || !path) return;
+    if (path.section >= table.numberOfSections || path.row >= [table numberOfRowsInSection:path.section]) return;
     UITableViewCell *cell = [table cellForRowAtIndexPath:path];
-    if (!cell && path.section < table.numberOfSections && path.row < [table numberOfRowsInSection:path.section]) {
+    if (!cell) {
         [table scrollToRowAtIndexPath:path atScrollPosition:UITableViewScrollPositionMiddle animated:NO];
         [table layoutIfNeeded];
         cell = [table cellForRowAtIndexPath:path];
+    }
+    id<UITableViewDelegate> delegate = table.delegate;
+    if ([delegate respondsToSelector:@selector(tableView:didHighlightRowAtIndexPath:)]) {
+        [delegate tableView:table didHighlightRowAtIndexPath:path];
+    }
+    NSIndexPath *selectedPath = path;
+    if ([delegate respondsToSelector:@selector(tableView:willSelectRowAtIndexPath:)]) {
+        selectedPath = [delegate tableView:table willSelectRowAtIndexPath:path];
+    }
+    if (selectedPath && [delegate respondsToSelector:@selector(tableView:didSelectRowAtIndexPath:)]) {
+        [table selectRowAtIndexPath:selectedPath animated:NO scrollPosition:UITableViewScrollPositionNone];
+        [delegate tableView:table didSelectRowAtIndexPath:selectedPath];
+        if ([delegate respondsToSelector:@selector(tableView:didUnhighlightRowAtIndexPath:)]) {
+            [delegate tableView:table didUnhighlightRowAtIndexPath:selectedPath];
+        }
+        return;
+    }
+    if ([delegate respondsToSelector:@selector(tableView:didUnhighlightRowAtIndexPath:)]) {
+        [delegate tableView:table didUnhighlightRowAtIndexPath:path];
     }
     __block UIControl *control = nil;
     SGForEachView(cell, ^(UIView *view) {
         if (!control && [view isKindOfClass:UIControl.class] && view.userInteractionEnabled) control = (UIControl *)view;
     });
+    if (!control && cell) [cell accessibilityActivate];
     SGLog(@"system menu: the sheet's table has no didSelect, so %@ (row %ld%@)", fireControl(control), (long)path.row, cell ? @"" : @", no cell");
 }
 
@@ -589,6 +604,13 @@ static void raiseHost(UIWindow *window) {
     SGLog(@"system menu: Spotify's sheet (%@) came %.3f s after it was asked for, %.3f s after the touch down; kept in the mod's window",
           controllersIn(presented), self.takenAt - _requestedAt, self.takenAt - self.touchedAt);
     UIViewController *root = host.rootViewController;
+    // On iPad, Spotify presents ContextMenu as a Popover anchored to the ⋯ button in the main app window.
+    // Presenting that popover inside sg_host fails/breaks cross-window anchoring, so force PageSheet inside sg_host.
+    if (presented.modalPresentationStyle == UIModalPresentationPopover) {
+        presented.popoverPresentationController.sourceView = nil;
+        presented.popoverPresentationController.barButtonItem = nil;
+        presented.modalPresentationStyle = UIModalPresentationPageSheet;
+    }
     void (^present)(void) = ^{
         sg_redirecting = YES;
         [root presentViewController:presented animated:NO completion:^{
@@ -924,7 +946,11 @@ static NSString *storedKey(NSString *kind) {
             [every addObject:[NSString stringWithFormat:@"%@ (%@)", row.title, row.identifier ?: @"no id"]];
             NSString *title = [row.title.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             for (NSArray<NSString *> *item in quickItems()) {
-                if (!([row.identifier isEqualToString:item[3]] || [title isEqualToString:item[2]]) || [found containsObject:item[2]]) continue;
+                BOOL matched = [row.identifier isEqualToString:item[3]] || [title isEqualToString:item[2]];
+                for (NSUInteger idx = 4; !matched && idx < item.count; idx++) {
+                    if ([title isEqualToString:item[idx].lowercaseString] || [title containsString:item[idx].lowercaseString]) matched = YES;
+                }
+                if (!matched || [found containsObject:item[2]]) continue;
                 row.quick = item[2];
                 [found addObject:item[2]];
             }
@@ -1048,7 +1074,10 @@ static NSString *storedKey(NSString *kind) {
     self.ended = YES;
     void (^pick)(void) = self.pick;
     self.pick = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // When UIContextMenuInteraction ends on iPhone/iPad, wait briefly so UIKit finishes dismissing the menu
+    // before a picked action (like Add to Playlist / Add to Queue) presents a sheet or modifies state.
+    NSTimeInterval delay = pick ? (self.direct ? 0.22 : 0.16) : 0.02;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *presented = self.presented;
         if (self.revealed) return;
         // The player's menu with no sheet yet: a pick asks for it and waits for its rows; with no pick, a sheet
@@ -1312,13 +1341,31 @@ static void openWhenUp(SGRMenuSession *session, UIViewController *sheet, int tri
     // up from Spotify's own presenter instead, in Spotify's window, where it can be seen.
     SGRMenuSession *hosted = sg_hosted;
     if (in && in == sg_host && hosted && !hosted.revealed && presented != hosted.presented) {
-        UIViewController *from = hosted.presenter;
+        [hosted rowPresented];
+        UIViewController *from = hosted.presenter ?: SGTopController();
         while (from.presentedViewController && !from.presentedViewController.isBeingDismissed) from = from.presentedViewController;
         if (from) {
             SGLog(@"system menu: %@ presented from Spotify's hidden sheet goes up from %@ instead", NSStringFromClass(presented.class), NSStringFromClass(from.class));
-            sg_redirecting = YES;
-            [from presentViewController:presented animated:animated completion:completion];
-            sg_redirecting = NO;
+            if (presented.modalPresentationStyle == UIModalPresentationPopover) {
+                presented.popoverPresentationController.sourceView = nil;
+                presented.popoverPresentationController.barButtonItem = nil;
+                presented.modalPresentationStyle = UIModalPresentationPageSheet;
+            }
+            void (^presentSafely)(void) = ^{
+                UIViewController *target = from;
+                if (target.isBeingDismissed || target.isBeingPresented || target.presentedViewController.isBeingDismissed) {
+                    target = SGTopController();
+                }
+                while (target.presentedViewController && !target.presentedViewController.isBeingDismissed) target = target.presentedViewController;
+                sg_redirecting = YES;
+                [target presentViewController:presented animated:animated completion:completion];
+                sg_redirecting = NO;
+            };
+            if (from.isBeingDismissed || from.isBeingPresented || (from.presentedViewController && from.presentedViewController.isBeingDismissed)) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), presentSafely);
+            } else {
+                presentSafely();
+            }
             return;
         }
     }

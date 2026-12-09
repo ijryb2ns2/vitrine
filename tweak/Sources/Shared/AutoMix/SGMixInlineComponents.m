@@ -11,8 +11,8 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-static const CGFloat kInlineAccessoryHeight = 36.0;
-static char kInlineAccessoryKey, kCollectionObserverKey;
+static const CGFloat kInlineAccessoryHeight = 42.0;
+static char kInlineAccessoryKey, kInlineTopMetaKey, kCollectionObserverKey;
 
 #pragma mark - Playlist Title & Page Resolution
 
@@ -410,15 +410,108 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 
 @end
 
-#pragma mark - SGMixInlineTrackAccessory
+#pragma mark - SGMixInlineTopMetaView & SGMixInlineTrackAccessory
 
-@implementation SGMixInlineTrackAccessory {
-    UIView *_connectorTick;
+static NSString *SGInlineFormatDuration(NSTimeInterval dur, BOOL analyzed) {
+    if (dur < 5.0 || dur > 36000.0) return @"";
+    if (!analyzed && fabs(dur - 200.0) < 0.01) return @"";
+    NSInteger sec = (NSInteger)llround(dur);
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(sec / 60), (long)(sec % 60)];
+}
+
+static UIImage * _Nullable SGInlineSparkleBadgeImage(BOOL isAuto) {
+    CGSize sz = CGSizeMake(20, 20);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0);
+    UIBezierPath *bg = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz.width, sz.height) cornerRadius:4.5];
+    [(isAuto ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0] : [UIColor colorWithRed:0.95 green:0.62 blue:0.18 alpha:1.0]) setFill];
+    [bg fill];
+    UIImage *sym = [UIImage systemImageNamed:@"sparkles"
+                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]];
+    UIImage *tinted = [sym imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (tinted) {
+        CGSize isz = tinted.size;
+        [tinted drawInRect:CGRectMake((sz.width - isz.width) * 0.5, (sz.height - isz.height) * 0.5, isz.width, isz.height)];
+    }
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [out imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+@interface SGMixInlineTopMetaView : UIView
+- (void)configureWithTrack:(SGMixTrack *)track;
+@end
+
+@implementation SGMixInlineTopMetaView {
     UILabel *_bpmLabel;
     UILabel *_camelotLabel;
+    UILabel *_durLabel;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        self.backgroundColor = UIColor.clearColor;
+        self.userInteractionEnabled = NO;
+
+        _bpmLabel = [UILabel new];
+        _bpmLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _bpmLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+        _bpmLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+        _bpmLabel.textAlignment = NSTextAlignmentRight;
+
+        _camelotLabel = [UILabel new];
+        _camelotLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _camelotLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
+        _camelotLabel.textColor = UIColor.blackColor;
+        _camelotLabel.textAlignment = NSTextAlignmentCenter;
+        _camelotLabel.layer.cornerRadius = 4;
+        _camelotLabel.clipsToBounds = YES;
+
+        _durLabel = [UILabel new];
+        _durLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _durLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
+        _durLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+        _durLabel.textAlignment = NSTextAlignmentRight;
+
+        UIStackView *bottomRow = [[UIStackView alloc] initWithArrangedSubviews:@[_camelotLabel, _durLabel]];
+        bottomRow.axis = UILayoutConstraintAxisHorizontal;
+        bottomRow.spacing = 5;
+        bottomRow.alignment = UIStackViewAlignmentCenter;
+        bottomRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIStackView *vStack = [[UIStackView alloc] initWithArrangedSubviews:@[_bpmLabel, bottomRow]];
+        vStack.axis = UILayoutConstraintAxisVertical;
+        vStack.spacing = 3;
+        vStack.alignment = UIStackViewAlignmentTrailing;
+        vStack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:vStack];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [vStack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [vStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_camelotLabel.widthAnchor constraintGreaterThanOrEqualToConstant:26],
+            [_camelotLabel.heightAnchor constraintEqualToConstant:17],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithTrack:(SGMixTrack *)track {
+    _bpmLabel.text = (track.bpm > 20) ? [NSString stringWithFormat:@"%.0f BPM", track.bpm] : @"-- BPM";
+    _camelotLabel.text = track.camelotKey.length ? track.camelotKey : @"5A";
+    _camelotLabel.backgroundColor = [track camelotBadgeColor];
+    NSString *dur = SGInlineFormatDuration(track.duration, track.analyzed);
+    _durLabel.text = dur;
+    _durLabel.hidden = (dur.length == 0);
+}
+
+@end
+
+@implementation SGMixInlineTrackAccessory {
     UIButton *_transPill;
+    UIImageView *_transChevron;
     UIView *_matchDot;
     UILabel *_matchLabel;
+    NSLayoutConstraint *_pillLeading;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -426,40 +519,30 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = YES;
 
-        _connectorTick = [UIView new];
-        _connectorTick.translatesAutoresizingMaskIntoConstraints = NO;
-        _connectorTick.backgroundColor = [UIColor colorWithWhite:0.32 alpha:0.85];
-
-        _bpmLabel = [UILabel new];
-        _bpmLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _bpmLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold];
-        _bpmLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
-        [_bpmLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-
-        _camelotLabel = [UILabel new];
-        _camelotLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _camelotLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
-        _camelotLabel.textColor = UIColor.blackColor;
-        _camelotLabel.textAlignment = NSTextAlignmentCenter;
-        _camelotLabel.layer.cornerRadius = 5;
-        _camelotLabel.clipsToBounds = YES;
-
         UIButtonConfiguration *cfg = [UIButtonConfiguration plainButtonConfiguration];
         cfg.baseForegroundColor = UIColor.whiteColor;
-        cfg.background.backgroundColor = [UIColor colorWithWhite:0.17 alpha:0.94];
-        cfg.background.cornerRadius = 12;
-        cfg.background.strokeWidth = 0.8;
-        cfg.background.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-        cfg.contentInsets = NSDirectionalEdgeInsetsMake(3, 10, 3, 10);
+        cfg.background.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.96];
+        cfg.background.cornerRadius = 8;
+        cfg.background.strokeWidth = 0.5;
+        cfg.background.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        cfg.imagePadding = 8;
+        cfg.contentInsets = NSDirectionalEdgeInsetsMake(6, 8, 6, 26);
         cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
             NSMutableDictionary *d = [attrs mutableCopy];
-            d[NSFontAttributeName] = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+            d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
             return d;
         };
         _transPill = [UIButton buttonWithType:UIButtonTypeSystem];
         _transPill.translatesAutoresizingMaskIntoConstraints = NO;
         _transPill.configuration = cfg;
         [_transPill addTarget:self action:@selector(didTapTransPill) forControlEvents:UIControlEventTouchUpInside];
+
+        _transChevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+                                                                  withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]]];
+        _transChevron.translatesAutoresizingMaskIntoConstraints = NO;
+        _transChevron.tintColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+        _transChevron.userInteractionEnabled = NO;
+        [_transPill addSubview:_transChevron];
 
         _matchDot = [UIView new];
         _matchDot.translatesAutoresizingMaskIntoConstraints = NO;
@@ -468,45 +551,41 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 
         _matchLabel = [UILabel new];
         _matchLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _matchLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+        _matchLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
         _matchLabel.textColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0];
         _matchLabel.lineBreakMode = NSLineBreakByTruncatingTail;
 
-        [self addSubview:_connectorTick];
-        [self addSubview:_bpmLabel];
-        [self addSubview:_camelotLabel];
         [self addSubview:_transPill];
         [self addSubview:_matchDot];
         [self addSubview:_matchLabel];
 
+        _pillLeading = [_transPill.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16];
+
         [NSLayoutConstraint activateConstraints:@[
-            [_connectorTick.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:39],
-            [_connectorTick.topAnchor constraintEqualToAnchor:self.topAnchor constant:2],
-            [_connectorTick.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-2],
-            [_connectorTick.widthAnchor constraintEqualToConstant:1.5],
-
-            [_bpmLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:76],
-            [_bpmLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-
-            [_camelotLabel.leadingAnchor constraintEqualToAnchor:_bpmLabel.trailingAnchor constant:5],
-            [_camelotLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [_camelotLabel.widthAnchor constraintGreaterThanOrEqualToConstant:26],
-            [_camelotLabel.heightAnchor constraintEqualToConstant:18],
-
-            [_transPill.leadingAnchor constraintEqualToAnchor:_camelotLabel.trailingAnchor constant:8],
+            _pillLeading,
             [_transPill.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_transPill.heightAnchor constraintEqualToConstant:32],
 
-            [_matchDot.leadingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:8],
+            [_transChevron.trailingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:-10],
+            [_transChevron.centerYAnchor constraintEqualToAnchor:_transPill.centerYAnchor],
+
+            [_matchDot.leadingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:10],
             [_matchDot.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
             [_matchDot.widthAnchor constraintEqualToConstant:5],
             [_matchDot.heightAnchor constraintEqualToConstant:5],
 
-            [_matchLabel.leadingAnchor constraintEqualToAnchor:_matchDot.trailingAnchor constant:4],
+            [_matchLabel.leadingAnchor constraintEqualToAnchor:_matchDot.trailingAnchor constant:5],
             [_matchLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
             [_matchLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-16],
         ]];
     }
     return self;
+}
+
+- (void)setArtworkLeadingX:(CGFloat)x {
+    if (x > 4.0 && x < 80.0 && fabs(_pillLeading.constant - x) > 1.0) {
+        _pillLeading.constant = x;
+    }
 }
 
 - (void)didTapTransPill {
@@ -517,10 +596,6 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 - (void)configureWithTrack:(SGMixTrack *)track
                  nextTrack:(nullable SGMixTrack *)nextTrack
                     recipe:(nullable SGMixRecipe *)recipe {
-    _bpmLabel.text = [NSString stringWithFormat:@"%.0f BPM", track.bpm];
-    _camelotLabel.text = track.camelotKey ?: @"5A";
-    _camelotLabel.backgroundColor = [track camelotBadgeColor];
-
     if (!nextTrack) {
         _transPill.hidden = YES;
         _matchDot.hidden = YES;
@@ -530,10 +605,12 @@ NSString * _Nullable SGMixResolvePlaylistTitleForView(UIView * _Nullable view) {
 
     _transPill.hidden = NO;
     SGMixPreset preset = recipe ? recipe.preset : SGMixPresetAuto;
-    NSString *pName = (preset == SGMixPresetAuto) ? @"✨ Auto" : [SGMixRecipe nameForPreset:preset];
+    BOOL isAuto = (preset == SGMixPresetAuto);
+    NSString *pName = isAuto ? @"Auto" : [SGMixRecipe nameForPreset:preset];
     UIButtonConfiguration *cfg = _transPill.configuration;
     if (cfg) {
-        cfg.title = [NSString stringWithFormat:@"%@  ›", pName];
+        cfg.title = pName;
+        cfg.image = SGInlineSparkleBadgeImage(isAuto);
         _transPill.configuration = cfg;
     }
 
@@ -796,8 +873,10 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
 
     UIView *row = SGTrackRowInCell(cell);
     SGMixInlineTrackAccessory *acc = objc_getAssociatedObject(cell, &kInlineAccessoryKey);
+    SGMixInlineTopMetaView *topMeta = objc_getAssociatedObject(cell, &kInlineTopMetaKey);
     if (!row) {
         if (acc) acc.hidden = YES;
+        if (topMeta) topMeta.hidden = YES;
         return;
     }
 
@@ -809,6 +888,7 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
         cell.contentView.hidden = YES;
         cell.clipsToBounds = YES;
         if (acc) acc.hidden = YES;
+        if (topMeta) topMeta.hidden = YES;
         return;
     }
     cell.hidden = NO;
@@ -818,6 +898,7 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
     BOOL mixOn = SGIsPlaylistMixOnForCell(cell, titleHint, &title);
     if (!mixOn || !curTrack) {
         if (acc) acc.hidden = YES;
+        if (topMeta) topMeta.hidden = YES;
         return;
     }
 
@@ -828,6 +909,13 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
     if (acc.superview != cell.contentView) [cell.contentView addSubview:acc];
     acc.hidden = NO;
 
+    if (!topMeta) {
+        topMeta = [[SGMixInlineTopMetaView alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(cell, &kInlineTopMetaKey, topMeta, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (topMeta.superview != cell.contentView) [cell.contentView addSubview:topMeta];
+    topMeta.hidden = NO;
+
     CGSize sz = cell.contentView.bounds.size;
     // Keep Encore.ListRow / Track.Row anchored cleanly at the top without stretching vertically into the accessory strip
     CGFloat rowH = MAX(56.0, sz.height - kInlineAccessoryHeight);
@@ -836,7 +924,36 @@ void SGMixInlineLayoutCell(UICollectionViewCell *cell, NSString * _Nullable titl
             v.frame = CGRectMake(v.frame.origin.x, 0, v.frame.size.width, rowH);
         }
     }
+
+    // Place right-aligned BPM / [Key] + duration cleanly inside top track row just left of trailing ••• button (IMG_0095 layout)
+    CGFloat metaW = 88.0;
+    CGFloat trailingOffset = 46.0;
+    CGFloat metaX = MAX(140.0, sz.width - trailingOffset - metaW);
+    topMeta.frame = CGRectMake(metaX, 0, metaW, rowH);
+    [topMeta configureWithTrack:curTrack];
+    [cell.contentView bringSubviewToFront:topMeta];
+
+    // Prevent Title/Subtitle labels from overlapping right-side BPM/Key stack
+    __block CGFloat artLeading = 16.0;
+    SGForEachView(row, ^(UIView *v) {
+        NSString *ident = v.accessibilityIdentifier;
+        if ([ident hasPrefix:@"Encore.ImageView"]) {
+            CGRect r = [cell.contentView convertRect:v.bounds fromView:v];
+            if (r.size.width >= 30 && r.origin.x >= 4.0) artLeading = r.origin.x;
+        }
+        if ([v isKindOfClass:UILabel.class] && ([ident isEqualToString:@"Track.Row.Content.Title"] || [ident isEqualToString:@"Track.Row.Content.Subtitle"])) {
+            CGRect r = [cell.contentView convertRect:v.bounds fromView:v];
+            CGFloat maxAllowX = metaX - 8.0;
+            if (CGRectGetMaxX(r) > maxAllowX && r.origin.x < maxAllowX) {
+                CGRect f = v.frame;
+                f.size.width = MAX(40.0, f.size.width - (CGRectGetMaxX(r) - maxAllowX));
+                v.frame = f;
+            }
+        }
+    });
+
     acc.frame = CGRectMake(0, sz.height - kInlineAccessoryHeight, sz.width, kInlineAccessoryHeight);
+    [acc setArtworkLeadingX:artLeading];
 
     SGMixTrack *nextTrack = SGResolveNextTrackForCell(cell, cv);
     SGMixRecipe *recipe = nextTrack ? [[SGMixStore sharedStore] recipeFromTrack:curTrack toTrack:nextTrack] : nil;

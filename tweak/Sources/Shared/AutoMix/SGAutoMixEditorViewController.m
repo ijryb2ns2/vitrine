@@ -3,8 +3,11 @@
 #import "SGAutoMixDSP.h"
 #import "SGDualWaveformView.h"
 #import "Core/SGCore.h"
+#import "Settings/SGPageStyle.h"
 #import "Shared/Haptics/Haptics.h"
 #import "Shared/Player/PlayerState.h"
+#import "Shared/Player/SGVideoSwitchPill.h"
+#import "Headers/SPTPlayer.h"
 
 static NSString *SGFormatTimeMMSS(NSTimeInterval seconds) {
     NSInteger total = MAX(0, (NSInteger)llround(seconds));
@@ -694,6 +697,7 @@ static NSString *SGFormatTimeMMSS(NSTimeInterval seconds) {
 - (void)didTapSave {
     [[SGAutoMixDSP sharedDSP] stopPreview];
     [[SGMixStore sharedStore] saveRecipe:self.recipe];
+    [[NSNotificationCenter defaultCenter] postNotificationName:SGMixPlaylistStateDidChangeNotification object:nil];
     SGPlayFeedback(SGFeedbackToggle);
     if (self.onSave) self.onSave(self.recipe);
     [self dismissViewControllerAnimated:YES completion:nil];
@@ -790,3 +794,59 @@ static NSString *SGFormatTimeMMSS(NSTimeInterval seconds) {
 }
 
 @end
+
+static SPTPlayerTrack * _Nullable SGValidNextTrackFromState(SPTPlayerState *state) {
+    Class trackCls = NSClassFromString(@"SPTPlayerTrack");
+    if (!trackCls) return nil;
+    for (id obj in state.future) {
+        if (![obj isKindOfClass:trackCls]) continue;
+        SPTPlayerTrack *t = (SPTPlayerTrack *)obj;
+        NSString *uri = SGURIString(t.URI);
+        if ([uri hasPrefix:@"spotify:ad"] || [t.provider isEqualToString:@"ad"] || !t.trackTitle.length) continue;
+        return t;
+    }
+    return nil;
+}
+
+static SGMixTrack *SGModelFromPlayerTrack(SPTPlayerTrack *t, double durHint) {
+    NSString *uri = SGURIString(t.URI) ?: t.trackTitle ?: @"";
+    SGMixTrack *cached = [[SGMixStore sharedStore] cachedTrackForID:uri]
+        ?: [[SGMixStore sharedStore] cachedTrackForTitle:t.trackTitle ?: @"" artist:t.artistName ?: @""];
+    if (cached) {
+        if (durHint > 10.0) cached.duration = durHint;
+        if (!cached.artworkURL.length) cached.artworkURL = SGPlayerArtworkURLFromMetadata(t.metadata).absoluteString;
+        return cached;
+    }
+    SGMixTrack *m = [SGMixTrack new];
+    m.trackID = uri;
+    m.title = t.trackTitle ?: @"Current Track";
+    m.artist = t.artistName ?: @"";
+    m.duration = durHint > 10.0 ? durHint : 200.0;
+    m.artworkURL = SGPlayerArtworkURLFromMetadata(t.metadata).absoluteString;
+    return m;
+}
+
+NSString * _Nullable SGCurrentAutoMixSubtitle(void) {
+    SPTPlayerState *st = SGPlayerState();
+    if (!st.track.trackTitle.length) return @"Dual Waveform DJ";
+    SPTPlayerTrack *next = SGValidNextTrackFromState(st);
+    if (!next) return [NSString stringWithFormat:@"%@ · 8 bars", st.track.trackTitle];
+    return [NSString stringWithFormat:@"%@ → %@", st.track.trackTitle, next.trackTitle];
+}
+
+void SGPresentLiveAutoMixEditor(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SPTPlayerState *st = SGPlayerState();
+        if (!st || !st.track) return;
+        SPTPlayerTrack *nextTrack = SGValidNextTrackFromState(st) ?: st.track;
+        SGMixTrack *outModel = SGModelFromPlayerTrack(st.track, st.duration);
+        SGMixTrack *inModel = SGModelFromPlayerTrack(nextTrack, nextTrack == st.track ? st.duration : 200.0);
+        SGMixRecipe *recipe = [[SGMixStore sharedStore] recipeFromTrack:outModel toTrack:inModel];
+        SGAutoMixEditorViewController *editor = [[SGAutoMixEditorViewController alloc] initWithOutTrack:outModel inTrack:inModel recipe:recipe];
+        BOOL isPad = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+        editor.modalPresentationStyle = isPad ? UIModalPresentationFormSheet : UIModalPresentationPageSheet;
+        if (isPad) editor.preferredContentSize = CGSizeMake(720, 820);
+        SGPresentDark(editor);
+        [SGTopController() presentViewController:editor animated:YES completion:nil];
+    });
+}

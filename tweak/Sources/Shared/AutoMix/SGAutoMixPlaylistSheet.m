@@ -10,6 +10,31 @@
 
 #pragma mark - SGMixPlaylistCell
 
+static NSString *SGFormatMixDuration(NSTimeInterval dur, BOOL analyzed) {
+    if (dur < 5.0 || dur > 36000.0) return @"";
+    if (!analyzed && fabs(dur - 200.0) < 0.01) return @"";
+    NSInteger sec = (NSInteger)llround(dur);
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(sec / 60), (long)(sec % 60)];
+}
+
+static UIImage * _Nullable SGSparkleBadgeImage(BOOL isAuto) {
+    CGSize sz = CGSizeMake(20, 20);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0);
+    UIBezierPath *bg = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, sz.width, sz.height) cornerRadius:4.5];
+    [(isAuto ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0] : [UIColor colorWithRed:0.95 green:0.62 blue:0.18 alpha:1.0]) setFill];
+    [bg fill];
+    UIImage *sym = [UIImage systemImageNamed:@"sparkles"
+                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightBold]];
+    UIImage *tinted = [sym imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (tinted) {
+        CGSize isz = tinted.size;
+        [tinted drawInRect:CGRectMake((sz.width - isz.width) * 0.5, (sz.height - isz.height) * 0.5, isz.width, isz.height)];
+    }
+    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [out imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
 @interface SGMixPlaylistCell : UITableViewCell
 @property (nonatomic, copy, nullable) void (^onTapDelete)(void);
 @property (nonatomic, copy, nullable) void (^onTapPreview)(void);
@@ -34,10 +59,11 @@
     UILabel *_artist;
     UILabel *_bpm;
     UILabel *_camelot;
+    UILabel *_durationLabel;
     UIImageView *_dragHandle;
     UIView *_transContainer;
-    UIView *_connectorLine;
     UIButton *_transPill;
+    UIImageView *_transChevron;
     UIView *_matchDot;
     UILabel *_matchLabel;
     NSLayoutConstraint *_bottomRowHeight;
@@ -92,12 +118,13 @@
 
         UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _artist]];
         textStack.axis = UILayoutConstraintAxisVertical;
-        textStack.spacing = 2;
+        textStack.spacing = 3;
         textStack.translatesAutoresizingMaskIntoConstraints = NO;
 
         _bpm = [UILabel new];
-        _bpm.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
-        _bpm.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
+        _bpm.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
+        _bpm.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+        _bpm.textAlignment = NSTextAlignmentRight;
         _bpm.translatesAutoresizingMaskIntoConstraints = NO;
         [_bpm setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
@@ -105,9 +132,31 @@
         _camelot.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightBold];
         _camelot.textColor = UIColor.blackColor;
         _camelot.textAlignment = NSTextAlignmentCenter;
-        _camelot.layer.cornerRadius = 6;
+        _camelot.layer.cornerRadius = 4;
         _camelot.clipsToBounds = YES;
         _camelot.translatesAutoresizingMaskIntoConstraints = NO;
+        [_camelot setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+        _durationLabel = [UILabel new];
+        _durationLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightRegular];
+        _durationLabel.textColor = [UIColor colorWithWhite:0.66 alpha:1.0];
+        _durationLabel.textAlignment = NSTextAlignmentRight;
+        _durationLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [_durationLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+        UIStackView *keyDurRow = [[UIStackView alloc] initWithArrangedSubviews:@[_camelot, _durationLabel]];
+        keyDurRow.axis = UILayoutConstraintAxisHorizontal;
+        keyDurRow.spacing = 6;
+        keyDurRow.alignment = UIStackViewAlignmentCenter;
+        keyDurRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UIStackView *rightMetaStack = [[UIStackView alloc] initWithArrangedSubviews:@[_bpm, keyDurRow]];
+        rightMetaStack.axis = UILayoutConstraintAxisVertical;
+        rightMetaStack.alignment = UIStackViewAlignmentTrailing;
+        rightMetaStack.spacing = 4;
+        rightMetaStack.translatesAutoresizingMaskIntoConstraints = NO;
+        [rightMetaStack setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [rightMetaStack setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
         _dragHandle = [UIImageView new];
         _dragHandle.translatesAutoresizingMaskIntoConstraints = NO;
@@ -115,30 +164,34 @@
         _dragHandle.tintColor = [UIColor colorWithWhite:0.52 alpha:1.0];
         _dragHandle.image = [UIImage systemImageNamed:@"line.3.horizontal" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]];
 
-        _connectorLine = [UIView new];
-        _connectorLine.translatesAutoresizingMaskIntoConstraints = NO;
-        _connectorLine.backgroundColor = [UIColor colorWithWhite:0.25 alpha:1.0];
-
         _transContainer = [UIView new];
         _transContainer.translatesAutoresizingMaskIntoConstraints = NO;
         _transContainer.clipsToBounds = YES;
 
         UIButtonConfiguration *transCfg = [UIButtonConfiguration plainButtonConfiguration];
         transCfg.baseForegroundColor = UIColor.whiteColor;
-        transCfg.background.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1.0];
-        transCfg.background.cornerRadius = 13;
-        transCfg.background.strokeWidth = 0.8;
-        transCfg.background.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-        transCfg.contentInsets = NSDirectionalEdgeInsetsMake(4, 11, 4, 11);
+        transCfg.background.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.96];
+        transCfg.background.cornerRadius = 8;
+        transCfg.background.strokeWidth = 0.5;
+        transCfg.background.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        transCfg.imagePadding = 8;
+        transCfg.contentInsets = NSDirectionalEdgeInsetsMake(6, 8, 6, 26);
         transCfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
             NSMutableDictionary *d = [attrs mutableCopy];
-            d[NSFontAttributeName] = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+            d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
             return d;
         };
         _transPill = [UIButton buttonWithType:UIButtonTypeSystem];
         _transPill.translatesAutoresizingMaskIntoConstraints = NO;
         _transPill.configuration = transCfg;
         [_transPill addTarget:self action:@selector(didTapTrans) forControlEvents:UIControlEventTouchUpInside];
+
+        _transChevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"
+                                                                  withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold]]];
+        _transChevron.translatesAutoresizingMaskIntoConstraints = NO;
+        _transChevron.tintColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+        _transChevron.userInteractionEnabled = NO;
+        [_transPill addSubview:_transChevron];
 
         _matchDot = [UIView new];
         _matchDot.translatesAutoresizingMaskIntoConstraints = NO;
@@ -150,7 +203,6 @@
         _matchLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
         _matchLabel.textColor = [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0];
 
-        [_transContainer addSubview:_connectorLine];
         [_transContainer addSubview:_transPill];
         [_transContainer addSubview:_matchDot];
         [_transContainer addSubview:_matchLabel];
@@ -158,14 +210,13 @@
         [self.contentView addSubview:_leftActionBtn];
         [self.contentView addSubview:_art];
         [self.contentView addSubview:textStack];
-        [self.contentView addSubview:_bpm];
-        [self.contentView addSubview:_camelot];
+        [self.contentView addSubview:rightMetaStack];
         [self.contentView addSubview:_dragHandle];
         [self.contentView addSubview:_transContainer];
 
         _leftBtnWidth = [_leftActionBtn.widthAnchor constraintEqualToConstant:30];
         _dragHandleWidth = [_dragHandle.widthAnchor constraintEqualToConstant:26];
-        _bottomRowHeight = [_transContainer.heightAnchor constraintEqualToConstant:38];
+        _bottomRowHeight = [_transContainer.heightAnchor constraintEqualToConstant:44];
 
         [NSLayoutConstraint activateConstraints:@[
             [_leftActionBtn.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
@@ -175,8 +226,8 @@
 
             [_art.leadingAnchor constraintEqualToAnchor:_leftActionBtn.trailingAnchor constant:8],
             [_art.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:8],
-            [_art.widthAnchor constraintEqualToConstant:46],
-            [_art.heightAnchor constraintEqualToConstant:46],
+            [_art.widthAnchor constraintEqualToConstant:48],
+            [_art.heightAnchor constraintEqualToConstant:48],
 
             [_artPreviewBadge.centerXAnchor constraintEqualToAnchor:_art.centerXAnchor],
             [_artPreviewBadge.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
@@ -187,20 +238,18 @@
 
             [textStack.leadingAnchor constraintEqualToAnchor:_art.trailingAnchor constant:11],
             [textStack.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
-            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_bpm.leadingAnchor constant:-8],
+            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:rightMetaStack.leadingAnchor constant:-10],
 
             [_dragHandle.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-14],
             [_dragHandle.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
             _dragHandleWidth,
             [_dragHandle.heightAnchor constraintEqualToConstant:26],
 
-            [_camelot.trailingAnchor constraintEqualToAnchor:_dragHandle.leadingAnchor constant:-8],
-            [_camelot.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
-            [_camelot.widthAnchor constraintGreaterThanOrEqualToConstant:28],
-            [_camelot.heightAnchor constraintEqualToConstant:20],
+            [rightMetaStack.trailingAnchor constraintEqualToAnchor:_dragHandle.leadingAnchor constant:-10],
+            [rightMetaStack.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
 
-            [_bpm.trailingAnchor constraintEqualToAnchor:_camelot.leadingAnchor constant:-7],
-            [_bpm.centerYAnchor constraintEqualToAnchor:_art.centerYAnchor],
+            [_camelot.widthAnchor constraintGreaterThanOrEqualToConstant:28],
+            [_camelot.heightAnchor constraintEqualToConstant:18],
 
             [_transContainer.topAnchor constraintEqualToAnchor:_art.bottomAnchor constant:2],
             [_transContainer.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
@@ -208,21 +257,21 @@
             [_transContainer.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor],
             _bottomRowHeight,
 
-            [_connectorLine.centerXAnchor constraintEqualToAnchor:_art.centerXAnchor],
-            [_connectorLine.topAnchor constraintEqualToAnchor:_transContainer.topAnchor constant:2],
-            [_connectorLine.bottomAnchor constraintEqualToAnchor:_transContainer.bottomAnchor constant:-2],
-            [_connectorLine.widthAnchor constraintEqualToConstant:1.5],
-
-            [_transPill.leadingAnchor constraintEqualToAnchor:_art.trailingAnchor constant:11],
+            [_transPill.leadingAnchor constraintEqualToAnchor:_art.leadingAnchor],
             [_transPill.centerYAnchor constraintEqualToAnchor:_transContainer.centerYAnchor],
+            [_transPill.heightAnchor constraintEqualToConstant:32],
 
-            [_matchDot.leadingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:9],
+            [_transChevron.trailingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:-10],
+            [_transChevron.centerYAnchor constraintEqualToAnchor:_transPill.centerYAnchor],
+
+            [_matchDot.leadingAnchor constraintEqualToAnchor:_transPill.trailingAnchor constant:10],
             [_matchDot.centerYAnchor constraintEqualToAnchor:_transContainer.centerYAnchor],
             [_matchDot.widthAnchor constraintEqualToConstant:6],
             [_matchDot.heightAnchor constraintEqualToConstant:6],
 
             [_matchLabel.leadingAnchor constraintEqualToAnchor:_matchDot.trailingAnchor constant:5],
             [_matchLabel.centerYAnchor constraintEqualToAnchor:_transContainer.centerYAnchor],
+            [_matchLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor constant:-14],
         ]];
     }
     return self;
@@ -250,9 +299,12 @@
             previewing:(BOOL)previewing {
     _title.text = track.title;
     _artist.text = track.artist.length ? track.artist : @"Spotify";
-    _bpm.text = [NSString stringWithFormat:@"%.0f", track.bpm];
-    _camelot.text = track.camelotKey ?: @"5A";
+    _bpm.text = (track.bpm > 20) ? [NSString stringWithFormat:@"%.0f BPM", track.bpm] : @"-- BPM";
+    _camelot.text = track.camelotKey.length ? track.camelotKey : @"5A";
     _camelot.backgroundColor = [track camelotBadgeColor];
+    NSString *durStr = SGFormatMixDuration(track.duration, track.analyzed);
+    _durationLabel.text = durStr;
+    _durationLabel.hidden = (durStr.length == 0);
     _art.image = track.artworkImage;
     if (!track.artworkImage && track.artworkURL.length) {
         NSURL *u = [NSURL URLWithString:track.artworkURL];
@@ -291,22 +343,22 @@
 
     if (!nextTrack || !mixActive) {
         _bottomRowHeight.constant = 8;
-        _connectorLine.hidden = YES;
         _transPill.hidden = YES;
         _matchDot.hidden = YES;
         _matchLabel.hidden = YES;
         return;
     }
 
-    _bottomRowHeight.constant = 38;
-    _connectorLine.hidden = NO;
+    _bottomRowHeight.constant = 44;
     _transPill.hidden = NO;
 
     SGMixPreset preset = recipe ? recipe.preset : SGMixPresetAuto;
-    NSString *pName = (preset == SGMixPresetAuto) ? @"✨ Auto" : [SGMixRecipe nameForPreset:preset];
+    BOOL isAuto = (preset == SGMixPresetAuto);
+    NSString *pName = isAuto ? @"Auto" : [SGMixRecipe nameForPreset:preset];
     UIButtonConfiguration *cfg = _transPill.configuration;
     if (cfg) {
-        cfg.title = [NSString stringWithFormat:@"%@  ›", pName];
+        cfg.title = pName;
+        cfg.image = SGSparkleBadgeImage(isAuto);
         _transPill.configuration = cfg;
     }
 

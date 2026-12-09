@@ -401,7 +401,7 @@ static uint64_t SGFNV1a64(NSString *s) {
         return [NSURL fileURLWithPath:lossless];
     }
     NSString *key = track.trackID.length ? track.trackID : [NSString stringWithFormat:@"%@-%@", track.artist, track.title];
-    NSString *safeName = [NSString stringWithFormat:@"%016llx.m4a", SGFNV1a64(key)];
+    NSString *safeName = [NSString stringWithFormat:@"v2_%016llx.m4a", SGFNV1a64(key)];
     NSString *previewPath = [self.previewCacheDir stringByAppendingPathComponent:safeName];
     if ([NSFileManager.defaultManager fileExistsAtPath:previewPath]) {
         return [NSURL fileURLWithPath:previewPath];
@@ -411,7 +411,7 @@ static uint64_t SGFNV1a64(NSString *s) {
 
 - (NSString *)previewStoragePathForTrack:(SGMixTrack *)track {
     NSString *key = track.trackID.length ? track.trackID : [NSString stringWithFormat:@"%@-%@", track.artist, track.title];
-    NSString *safeName = [NSString stringWithFormat:@"%016llx.m4a", SGFNV1a64(key)];
+    NSString *safeName = [NSString stringWithFormat:@"v2_%016llx.m4a", SGFNV1a64(key)];
     return [self.previewCacheDir stringByAppendingPathComponent:safeName];
 }
 
@@ -466,6 +466,74 @@ static uint64_t SGFNV1a64(NSString *s) {
     }];
 }
 
+static NSString *SGNormalizeMatchTokens(NSString *raw) {
+    if (!raw.length) return @"";
+    NSString *folded = [raw stringByFoldingWithOptions:NSDiacriticInsensitiveSearch | NSCaseInsensitiveSearch locale:NSLocale.currentLocale];
+    static NSRegularExpression *re;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"[^\\p{L}\\p{N}\\s]+" options:0 error:nil];
+    });
+    NSString *clean = [re stringByReplacingMatchesInString:folded options:0 range:NSMakeRange(0, folded.length) withTemplate:@" "];
+    NSArray<NSString *> *parts = [clean componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *p in parts) if (p.length) [out addObject:p];
+    return [out componentsJoinedByString:@" "];
+}
+
+static NSString *SGStripFeatOrParen(NSString *raw) {
+    if (!raw.length) return @"";
+    static NSRegularExpression *re;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"\\s*[\\(\\[].*?[\\)\\]]|\\s+[-–]\\s+.*$" options:0 error:nil];
+    });
+    return [[re stringByReplacingMatchesInString:raw options:0 range:NSMakeRange(0, raw.length) withTemplate:@""]
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static NSString *SGPrimaryArtistToken(NSString *artist) {
+    if (!artist.length) return @"";
+    static NSRegularExpression *sep;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sep = [NSRegularExpression regularExpressionWithPattern:@"\\s*(?:,|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\band\\b|\\bx\\b)\\s*"
+                                                       options:NSRegularExpressionCaseInsensitive error:nil];
+    });
+    NSRange r = [sep rangeOfFirstMatchInString:artist options:0 range:NSMakeRange(0, artist.length)];
+    NSString *first = (r.location != NSNotFound && r.location > 0) ? [artist substringToIndex:r.location] : artist;
+    return SGNormalizeMatchTokens(first);
+}
+
+static BOOL SGITunesResultMatchesTrack(NSDictionary *item, NSString *wantedTitle, NSString *wantedArtist) {
+    NSString *candTitle = [item[@"trackName"] isKindOfClass:NSString.class] ? item[@"trackName"] : @"";
+    NSString *candArtist = [item[@"artistName"] isKindOfClass:NSString.class] ? item[@"artistName"] : @"";
+    if (!candTitle.length) return NO;
+
+    NSString *wTitleNorm = SGNormalizeMatchTokens(SGStripFeatOrParen(wantedTitle));
+    NSString *cTitleNorm = SGNormalizeMatchTokens(SGStripFeatOrParen(candTitle));
+    if (!wTitleNorm.length || !cTitleNorm.length) return NO;
+
+    BOOL titleOK = [cTitleNorm isEqualToString:wTitleNorm]
+        || [cTitleNorm containsString:wTitleNorm]
+        || [wTitleNorm containsString:cTitleNorm];
+    if (!titleOK) return NO;
+
+    NSString *wArtistPrimary = SGPrimaryArtistToken(wantedArtist);
+    NSString *cArtistNorm = SGNormalizeMatchTokens(candArtist);
+    if (wArtistPrimary.length >= 2) {
+        if (![cArtistNorm containsString:wArtistPrimary] && ![wArtistPrimary containsString:SGPrimaryArtistToken(candArtist)]) {
+            return NO;
+        }
+    }
+    NSString *lowC = candTitle.lowercaseString;
+    NSString *lowW = wantedTitle.lowercaseString;
+    if (([lowC containsString:@"karaoke"] || [lowC containsString:@"tribute"]) && ![lowW containsString:@"karaoke"] && ![lowW containsString:@"tribute"]) {
+        return NO;
+    }
+    return YES;
+}
+
 - (void)analyzeStreamingTrack:(SGMixTrack *)work completion:(void (^)(SGMixTrack *done))completion {
     dispatch_group_t group = dispatch_group_create();
 
@@ -506,22 +574,30 @@ static uint64_t SGFNV1a64(NSString *s) {
         }] resume];
     }
 
-    // B) iTunes Search 30s M4A Preview (fast, reliable, zero key)
+    // B) iTunes Search 30s M4A Preview (strictly verified title + artist match — never grab unrelated songs!)
     if (work.title.length) {
         dispatch_group_enter(group);
-        NSString *q = [NSString stringWithFormat:@"%@ %@", work.artist ?: @"", work.title];
+        NSString *primaryArtist = SGPrimaryArtistToken(work.artist);
+        NSString *cleanTitle = SGStripFeatOrParen(work.title);
+        NSString *q = [NSString stringWithFormat:@"%@ %@", primaryArtist.length ? primaryArtist : (work.artist ?: @""), cleanTitle.length ? cleanTitle : work.title];
         NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
-        NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&entity=song&limit=2", enc]];
+        NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://itunes.apple.com/search?term=%@&entity=song&limit=8", enc]];
         if (u) {
             [[self.session dataTaskWithURL:u completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
                 if (data && !err) {
                     id root = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
                     NSArray *results = [root isKindOfClass:NSDictionary.class] && [root[@"results"] isKindOfClass:NSArray.class] ? root[@"results"] : nil;
-                    NSDictionary *first = [results.firstObject isKindOfClass:NSDictionary.class] ? results.firstObject : nil;
-                    NSString *pStr = [first[@"previewUrl"] isKindOfClass:NSString.class] ? first[@"previewUrl"] : nil;
-                    if (pStr.length) previewRemoteURL = [NSURL URLWithString:pStr];
-                    if (work.duration <= 1 && [first[@"trackTimeMillis"] isKindOfClass:NSNumber.class]) {
-                        work.duration = [first[@"trackTimeMillis"] doubleValue] / 1000.0;
+                    for (NSDictionary *item in results) {
+                        if (![item isKindOfClass:NSDictionary.class]) continue;
+                        if (!SGITunesResultMatchesTrack(item, work.title, work.artist)) continue;
+                        NSString *pStr = [item[@"previewUrl"] isKindOfClass:NSString.class] ? item[@"previewUrl"] : nil;
+                        if (pStr.length) {
+                            previewRemoteURL = [NSURL URLWithString:pStr];
+                            if (work.duration <= 1 && [item[@"trackTimeMillis"] isKindOfClass:NSNumber.class]) {
+                                work.duration = [item[@"trackTimeMillis"] doubleValue] / 1000.0;
+                            }
+                            break;
+                        }
                     }
                 }
                 dispatch_group_leave(group);
@@ -623,37 +699,19 @@ static uint64_t SGFNV1a64(NSString *s) {
         return;
     }
 
-    // Try fetching YT audio stream or analyzing preview first
+    // Only use verified lossless or strictly-matched preview audio — never grab unverified YouTube audio!
     [self analyzeTrack:track completion:^(SGMixTrack *updated) {
         NSURL *after = [self cachedAudioFileForTrack:updated];
-        if (after) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                SGMixPCMBuffer *buf = SGDecodePCMWindow(after, startTime, duration);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(buf);
-                });
-            });
+        if (!after) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil); });
             return;
         }
-        // Try YT audio stream via SGMVManager as last remote PCM fallback
-        [[SGMVManager sharedManager] fetchAudioStreamForTrack:track.title artist:track.artist completion:^(NSURL * _Nullable audioURL, NSTimeInterval ytDur) {
-            if (!audioURL) {
-                dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(nil); });
-                return;
-            }
-            NSString *dest = [self previewStoragePathForTrack:track];
-            [[self.session downloadTaskWithURL:audioURL completionHandler:^(NSURL *loc, NSURLResponse *r, NSError *e) {
-                SGMixPCMBuffer *buf = nil;
-                if (loc && !e) {
-                    [NSFileManager.defaultManager removeItemAtPath:dest error:nil];
-                    [NSFileManager.defaultManager copyItemAtURL:loc toURL:[NSURL fileURLWithPath:dest] error:nil];
-                    buf = SGDecodePCMWindow([NSURL fileURLWithPath:dest], startTime, duration);
-                }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(buf);
-                });
-            }] resume];
-        }];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            SGMixPCMBuffer *buf = SGDecodePCMWindow(after, startTime, duration);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) completion(buf);
+            });
+        });
     }];
 }
 

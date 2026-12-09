@@ -488,6 +488,10 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     if (self.liveMonitoringStarted) return;
     self.liveMonitoringStarted = YES;
     SGAddPlayerStateObserver(self);
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handlePlaylistRecipeChange)
+                                                 name:SGMixPlaylistStateDidChangeNotification
+                                               object:nil];
 
     __weak typeof(self) weakSelf = self;
     self.liveMonitorTimer = [NSTimer scheduledTimerWithTimeInterval:0.20 repeats:YES block:^(NSTimer *timer) {
@@ -495,11 +499,22 @@ static void SGLiveMixRenderCallback(double sampleRate, UInt32 channels, UInt32 f
     }];
 }
 
+- (void)handlePlaylistRecipeChange {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self refreshActiveRecipeFromModels];
+        [self evaluateLiveTransitionTick];
+    });
+}
+
 static SPTPlayerTrack * _Nullable SGNextFutureTrack(SPTPlayerState *state) {
     Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     if (!trackCls) return nil;
     for (id obj in state.future) {
-        if ([obj isKindOfClass:trackCls]) return (SPTPlayerTrack *)obj;
+        if (![obj isKindOfClass:trackCls]) continue;
+        SPTPlayerTrack *t = (SPTPlayerTrack *)obj;
+        NSString *uri = SGURIString(t.URI);
+        if ([uri hasPrefix:@"spotify:ad"] || [t.provider isEqualToString:@"ad"] || !t.trackTitle.length) continue;
+        return t;
     }
     return nil;
 }
@@ -545,7 +560,8 @@ static SGMixTrack *SGMixTrackModelFromSPT(SPTPlayerTrack *pt, NSString *uri, dou
 }
 
 - (void)preloadIncomingAudioIfNeededForTrack:(SGMixTrack *)nextTrack uri:(NSString *)nextURI duration:(NSTimeInterval)transDur {
-    if (!nextTrack || !nextURI.length) return;
+    // Only blend local lossless PCM directly in DSP; for Spotify streaming tracks, trust Spotify's native crossfade + real-time DSP shaping so we never mix a random/preview track over Track B!
+    if (!nextTrack || !nextURI.length || nextTrack.sourceKind != SGMixTrackSourceLosslessLocal) return;
     if ([self.preloadedForURI isEqualToString:nextURI] && self.preloadedInPCM) return;
     if (self.preloadInFlight) return;
     self.preloadInFlight = YES;
@@ -595,7 +611,10 @@ static SGMixTrack *SGMixTrackModelFromSPT(SPTPlayerTrack *pt, NSString *uri, dou
         return;
     }
 
-    BOOL wasTransitioningOut = (self.activeLiveTrackURI.length > 0 && [curURI isEqualToString:self.nextLiveTrackURI]);
+    BOOL wasTransitioningOut = (self.activeLiveTrackURI.length > 0 &&
+        (self.sentStartPhase || self.sentPreparePhase ||
+         ([curURI isEqualToString:self.nextLiveTrackURI] && self.lastEvaluatedRem <= (self.activeLiveDuration ?: 8.0) + 6.5) ||
+         self.lastEvaluatedRem <= (self.activeLiveDuration ?: 8.0) + 1.5));
     self.activeLiveTrackURI = curURI;
     self.nextLiveTrackURI = nextURI;
     self.sentPreparePhase = NO;
@@ -660,7 +679,7 @@ static SGMixTrack *SGMixTrackModelFromSPT(SPTPlayerTrack *pt, NSString *uri, dou
 - (void)evaluateLiveTransitionTick {
     if (!SGFlag(SGKeyAutoMixStudio, YES)) return;
     SPTPlayerState *state = SGPlayerState();
-    if (!state || state.duration <= 20.0) {
+    if (!state || state.duration <= 6.0) {
         if (self.mixWindowAvailable) {
             self.mixWindowAvailable = NO;
             [[NSNotificationCenter defaultCenter] postNotificationName:SGAutoMixProgressBarDidUpdateNotification object:self];

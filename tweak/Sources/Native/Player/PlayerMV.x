@@ -140,7 +140,12 @@ static void setupNativeMVOn(UIView *tilt, UIView *cover) {
     SPTPlayerTrack *next = nil;
     Class trackCls = NSClassFromString(@"SPTPlayerTrack");
     for (id obj in state.future) {
-        if (trackCls && [obj isKindOfClass:trackCls]) { next = (SPTPlayerTrack *)obj; break; }
+        if (!trackCls || ![obj isKindOfClass:trackCls]) continue;
+        SPTPlayerTrack *cand = (SPTPlayerTrack *)obj;
+        NSString *u = SGURIString(cand.URI);
+        if ([u hasPrefix:@"spotify:ad"] || [cand.provider isEqualToString:@"ad"] || !cand.trackTitle.length) continue;
+        next = cand;
+        break;
     }
     NSURL *curURL = SGPlayerArtworkURLFromMetadata(state.track.metadata);
     NSURL *nextURL = SGPlayerArtworkURLFromMetadata(next.metadata);
@@ -240,7 +245,15 @@ static SGNativeMVWatcher *sg_nativeWatcher;
             [dual startTransitionWithDuration:(dur > 1.0 ? dur : 6.0) outgoingImage:curArt incomingImage:sg_nativeCachedNextArt];
         } else if ([phase isEqualToString:@"incoming"]) {
             UIImage *inArt = (curURLKey.length ? sg_nativeArtByTrackKey[curURLKey] : nil) ?: curArt ?: sg_nativeCachedNextArt;
-            [dual advanceToIncomingPhaseWithImage:inArt];
+            if (!dual.isTransitioning) {
+                [dual attachToHostView:tilt coverFrame:cf];
+                [dual startTransitionWithDuration:1.4 outgoingImage:curArt incomingImage:inArt];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.42 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    [dual advanceToIncomingPhaseWithImage:inArt];
+                });
+            } else {
+                [dual advanceToIncomingPhaseWithImage:inArt];
+            }
         } else if ([phase isEqualToString:@"end"] || !phase) {
             BOOL active = [note.userInfo[@"active"] boolValue];
             if (!active) [dual hideAnimated:YES];
