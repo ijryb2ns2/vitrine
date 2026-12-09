@@ -11,6 +11,17 @@ on:
         description: "Or enter an earlier Actions run ID directly (e.g. 43558876103)"
         required: false
         type: string
+      runner:
+        description: "GitHub runner machine (macos-15 / macos-15-intel often skip macos-latest queue; -xlarge needs paid plan)"
+        default: macos-15
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
+          - macos-26-xlarge
+          - macos-15-xlarge
       upload_method:
         description: "Where to put the result"
         default: artifacts
@@ -22,7 +33,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Resolve build mode
         id: mode
@@ -57,7 +68,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: theos
-          key: theos-${{ runner.os }}-v2
+          key: theos-${{ runner.os }}-${{ runner.arch }}-v2
 
       - uses: actions/checkout@v5
         if: steps.cache-theos.outputs.cache-hit != 'true'
